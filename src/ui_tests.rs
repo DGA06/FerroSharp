@@ -585,7 +585,10 @@ fn settings_apply_at_once() {
     window.key(Modifiers::NONE, Key::Escape);
     assert!(!window.shows("MIT License") && window.shows("Größe der Oberfläche"));
     // Opening a file leads back to the editor.
-    window.double_click("Program.cs");
+    window.key(CTRL, Key::P);
+    window.type_text("Program");
+    window.key(Modifiers::NONE, Key::Enter);
+    assert!(!window.shows("Größe der Oberfläche"));
     assert!(window.shows("static void Main"));
 }
 
@@ -703,12 +706,14 @@ fn everything_is_translated() {
 fn settings_are_centered() {
     let project = Project::new("center", SDK);
     let mut window = project.open();
-    window.click("Datei");
-    window.click("Solution schließen");
+    let tree = window.find("Program.cs").expect("the tree is visible");
     window.key(CTRL, Key::Comma);
+    assert_eq!(window.find("Program.cs"), None);
     let left = window.find("Einstellungen").unwrap().left();
     let right = window.find("Schließen").unwrap().right();
     // The text of the button ends a little before its border.
     let (before, after) = (left, 1280.0 - right);
     assert!((before - after).abs() < 8.0, "{before} {after}");
+    window.key(Modifiers::NONE, Key::Escape);
+    assert_eq!(window.find("Program.cs"), Some(tree));
 }

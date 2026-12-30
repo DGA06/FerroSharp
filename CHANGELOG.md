@@ -6,6 +6,18 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unveröffentlicht]
 
+## [0.3.2] - 2026-12-30
+
+### Geändert
+
+- Solange die Einstellungen offen sind, ist der Projektbaum ausgeblendet.
+
+### Behoben
+
+- Ein Update führt immer direkt zur neuesten Version. Bisher wurde die Version
+  installiert, die beim Start gefunden wurde, auch wenn es inzwischen eine neuere
+  gab.
+
 ## [0.3.1] - 2026-12-30
 
 ### Behoben
@@ -80,7 +92,8 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 - Automatisches Speichern mit Schutz vor dem Überschreiben fremder Änderungen.
 - Build der Solution oder einzelner Projekte mit anklickbarer Fehlerliste.
 
-[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.3.1...main
+[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.3.2...main
+[0.3.2]: https://github.com/DGA06/FerroSharp/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/DGA06/FerroSharp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/DGA06/FerroSharp/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/DGA06/FerroSharp/compare/v0.2.1...v0.2.2

@@ -1670,14 +1670,14 @@ impl eframe::App for App {
             Panel::top("update").show(ui, |ui| self.update_bar(ui));
         }
         Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.solution.is_some() {
-            if self.bottom_open {
-                Panel::bottom("bottom")
-                    .resizable(true)
-                    .default_size(200.0)
-                    .min_size(80.0)
-                    .show(ui, |ui| self.bottom_panel(ui));
-            }
+        if self.solution.is_some() && self.bottom_open {
+            Panel::bottom("bottom")
+                .resizable(true)
+                .default_size(200.0)
+                .min_size(80.0)
+                .show(ui, |ui| self.bottom_panel(ui));
+        }
+        if self.solution.is_some() && !self.preferences_open {
             let active = self.tabs.get(self.active).map(|t| t.path.clone());
             let action = Panel::left("tree")
                 .resizable(true)

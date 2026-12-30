@@ -70,7 +70,8 @@ Für die Verteilung im Netzwerk gibt es `--install --quiet`, wahlweise mit
 `--uninstall --quiet`.
 
 Beim Start fragt FerroSharp bei GitHub nach der neuesten Version. Abschalten lässt
-sich das in den Einstellungen.
+sich das in den Einstellungen. Ein Update führt immer direkt zur neuesten Version,
+auch wenn sie erst nach dem Hinweis erschienen ist.
 
 ## Voraussetzungen
 

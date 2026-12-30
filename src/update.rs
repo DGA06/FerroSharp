@@ -106,13 +106,21 @@ impl Release {
         }
     }
 
-    fn latest() -> Result<Option<Self>, String> {
-        let url = latest_url();
-        match http::get(&url, 1 << 20)? {
+    fn latest(url: &str) -> Result<Option<Self>, String> {
+        match http::get(url, 1 << 20)? {
             (200, body) => Self::parse(&body, url != LATEST).map(Some),
             // There is no release yet.
             (404, _) => Ok(None),
             (status, _) => Err(trf!("update.bad_status", status = status)),
+        }
+    }
+
+    /// The program may have been open for days since this release was found, so
+    /// this asks again. Without a usable answer the known release has to do.
+    fn or_newer(self, url: &str) -> Self {
+        match Self::latest(url) {
+            Ok(Some(latest)) if latest.version > self.version => latest,
+            _ => self,
         }
     }
 
@@ -212,7 +220,7 @@ impl Updater {
     pub fn check(&mut self, manual: bool, notify: impl Fn() + Send + 'static) {
         self.manual |= manual;
         if !self.is_busy() {
-            self.work(notify, || Message::Checked(Release::latest()));
+            self.work(notify, || Message::Checked(Release::latest(&latest_url())));
         }
     }
 
@@ -222,6 +230,7 @@ impl Updater {
         {
             self.installing = true;
             self.work(notify, move || {
+                let release = release.or_newer(&latest_url());
                 let exe = std::env::current_exe().map_err(|e| e.to_string());
                 Message::Installed(exe.and_then(|exe| release.install(&exe).map(|()| exe)))
             });
@@ -545,6 +554,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(http::get(&format!("{server}/good"), 10).ok(), None);
+    }
+
+    #[test]
+    fn installs_the_newest_release() {
+        let offered = Release {
+            version: Version([9, 0, 1]),
+            page: String::new(),
+            download: "offered".into(),
+            sha256: String::new(),
+        };
+        let release = |tag| answer(tag, tag, "", "sha256:ab").into_bytes();
+        let server = serve(vec![
+            ("/newer", release("v9.0.2")),
+            ("/same", release("v9.0.1")),
+            ("/older", release("v9.0.0")),
+            ("/broken", b"{}".to_vec()),
+        ]);
+        let chosen = |path| offered.clone().or_newer(&format!("{server}{path}"));
+        assert_eq!(chosen("/newer").version, Version([9, 0, 2]));
+        assert_eq!(chosen("/newer").download, "v9.0.2");
+        for path in ["/same", "/older", "/broken", "/missing"] {
+            assert_eq!(chosen(path), offered, "{path}");
+        }
     }
 
     #[test]
