@@ -79,4 +79,8 @@ impl Settings {
         self.sessions.insert(0, session);
         self.sessions.truncate(MAX_RECENT);
     }
+
+    pub fn forget(&mut self, solution: &Path) {
+        self.sessions.retain(|s| s.solution != solution);
+    }
 }

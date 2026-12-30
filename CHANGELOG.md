@@ -6,6 +6,13 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unveröffentlicht]
 
+## [0.2.1] - 2026-12-30
+
+### Hinzugefügt
+
+- Einträge unter „Zuletzt geöffnet“ lassen sich mit dem × daneben aus der Liste
+  entfernen. Die Dateien selbst bleiben unverändert.
+
 ## [0.2.0] - 2026-12-30
 
 ### Hinzugefügt
@@ -38,6 +45,7 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 - Automatisches Speichern mit Schutz vor dem Überschreiben fremder Änderungen.
 - Build der Solution oder einzelner Projekte mit anklickbarer Fehlerliste.
 
-[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.2.0...main
+[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.2.1...main
+[0.2.1]: https://github.com/DGA06/FerroSharp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DGA06/FerroSharp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/DGA06/FerroSharp/tree/v0.1.0

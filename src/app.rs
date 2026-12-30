@@ -72,7 +72,7 @@ struct Search {
 }
 
 pub struct App {
-    settings: Settings,
+    pub settings: Settings,
     solution: Option<Solution>,
     configuration: String,
     tree: Tree,
@@ -1269,11 +1269,30 @@ impl App {
             if !recent.is_empty() {
                 ui.label(RichText::new("Zuletzt geöffnet").color(theme::WEAK_TEXT));
             }
-            for path in recent {
-                if ui.link(path.display().to_string()).clicked() {
-                    self.open_solution(&path);
+            // The margin keeps room for the buttons next to long paths.
+            let margin = egui::Margin::symmetric(32, 0);
+            Frame::new().inner_margin(margin).show(ui, |ui| {
+                for path in recent {
+                    let link = ui.link(path.display().to_string());
+                    if link.clicked() {
+                        self.open_solution(&path);
+                    }
+                    // Placed beside the first line of the path, in an area of its
+                    // own, so that the path stays centered and the next one
+                    // follows below it.
+                    let line = ui.text_style_height(&egui::TextStyle::Body);
+                    let corner = link.rect.right_top() + vec2(8.0, 0.0);
+                    let area = egui::Rect::from_min_size(corner, vec2(18.0, line));
+                    let mut beside = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                    beside.spacing_mut().interact_size.y = line;
+                    let text = RichText::new("×").color(theme::WEAK_TEXT);
+                    let button = beside.put(area, Button::new(text).frame(false));
+                    if button.on_hover_text("Aus der Liste entfernen").clicked() {
+                        self.settings.forget(&path);
+                        self.settings.save();
+                    }
                 }
-            }
+            });
         });
     }
 

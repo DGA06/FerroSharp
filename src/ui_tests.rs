@@ -430,3 +430,48 @@ fn shows_licenses() {
     window.settle();
     assert!(!window.shows("MIT License"));
 }
+
+#[test]
+fn removes_recent_solutions() {
+    let project = Project::new("recent", SDK);
+    let mut window = project.open();
+    let long = format!("C:\\{}.sln", "Ordner\\".repeat(60));
+    for solution in ["C:\\Eins.sln", &long] {
+        window.app.settings.remember(crate::settings::Session {
+            solution: solution.into(),
+            ..Default::default()
+        });
+    }
+    window.click("Datei");
+    window.click("Solution schließen");
+    assert!(window.shows("Zuletzt geöffnet"));
+    let own = project.0.join("App.csproj").display().to_string();
+    // The newest entry comes first.
+    let remove = |window: &mut Window, path: &str| {
+        let row = window.find(path).unwrap();
+        let mut buttons = window.texts.iter().filter(|(text, _)| text == "×");
+        let (_, button) = buttons
+            .find(|(_, rect)| rect.top() >= row.top() - 6.0 && rect.left() > row.right())
+            .unwrap();
+        let position = button.center();
+        assert!(position.x < 1280.0 && position.y < row.bottom() + 6.0);
+        window.click_at(position, PointerButton::Primary);
+        assert!(!window.shows(path), "{:?}", window.texts);
+    };
+    // A path that needs several lines pushes the next one down.
+    let (first, second) = (window.find(&long).unwrap(), window.find(&own).unwrap());
+    let top = window.find("C:\\Eins.sln").unwrap();
+    assert!(first.height() > 2.0 * top.height());
+    let mut rows = [first, second, top];
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert!(
+        rows.windows(2).all(|w| w[0].bottom() <= w[1].top()),
+        "{rows:?}"
+    );
+    remove(&mut window, "C:\\Eins.sln");
+    assert!(window.shows(&own) && window.shows(&long));
+    remove(&mut window, &long);
+    remove(&mut window, &own);
+    assert!(!window.shows("Zuletzt geöffnet"));
+    assert!(project.0.join("App.csproj").exists());
+}
