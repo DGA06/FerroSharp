@@ -54,13 +54,18 @@ abhängen. Gemessen mit 40 kleinen Projekten:
 
 `ferrosharp-setup.exe` aus dem
 [neuesten Release](https://github.com/DGA06/FerroSharp/releases/latest)
-herunterladen und starten. Die Installation gilt für den angemeldeten Benutzer,
-liegt unter `%LOCALAPPDATA%\Programs\FerroSharp` und braucht keine
-Administratorrechte. Entfernen lässt sie sich über die Windows-Einstellungen,
-Projekte und Einstellungen bleiben dabei erhalten.
+herunterladen und starten. Im Setup lassen sich der Ordner ändern und eine
+Verknüpfung auf dem Desktop anlegen. Vorgeschlagen wird
+`%LOCALAPPDATA%\Programs\FerroSharp`. Die Installation gilt für den angemeldeten
+Benutzer und braucht keine Administratorrechte.
+
+Ein erneuter Start des Setups ändert Ordner oder Verknüpfung nachträglich.
+Entfernen lässt sich FerroSharp über die Windows-Einstellungen, Projekte und
+Einstellungen bleiben dabei erhalten.
 
 Die Datei ist nicht signiert, SmartScreen kann deshalb beim ersten Start warnen.
-Für die Verteilung im Netzwerk gibt es `--install --quiet` und
+Für die Verteilung im Netzwerk gibt es `--install --quiet`, wahlweise mit
+`--dir "D:\Programme\FerroSharp"` und `--desktop` oder `--no-desktop`, sowie
 `--uninstall --quiet`.
 
 Beim Start fragt FerroSharp bei GitHub nach der neuesten Version. Abschalten lässt
@@ -138,7 +143,7 @@ vorgewärmten Compiler.
 | `src/solution.rs` | Solutions und Projektdateien |
 | `src/build.rs` | Builds ausführen und auswerten |
 | `src/incremental.rs` | erkennen, welche Projekte sich geändert haben |
-| `src/install.rs` | Installation und Deinstallation |
+| `src/install.rs`, `src/setup.rs` | Installation und Deinstallation, Fenster des Setups |
 | `src/licenses.rs` | Lizenztexte für die Anzeige im Programm |
 | `src/update.rs` | nach neuen Versionen suchen und sie einspielen |
 | `src/editor.rs`, `src/tree.rs`, `src/app.rs` | Oberfläche |

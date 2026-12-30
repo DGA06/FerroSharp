@@ -1,6 +1,6 @@
 [package]
 name = "ferrosharp"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Leichtgewichtige C#-IDE in Rust"
 license = "MIT"
@@ -32,7 +32,11 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 # Dieselbe Version wie in `trash`, nur für die Verknüpfung im Startmenü.
-windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
 
 [build-dependencies]
 winresource = "0.1"

@@ -1,7 +1,6 @@
 //! Drives the whole window with simulated input, without opening one.
 
 use crate::app::App;
-use eframe::App as _;
 use eframe::egui::{
     self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, ViewportCommand, pos2,
     vec2,
@@ -19,9 +18,9 @@ const CTRL_SHIFT: Modifiers = Modifiers {
     ..CTRL
 };
 
-struct Window {
+struct Window<A = App> {
     ctx: egui::Context,
-    app: App,
+    app: A,
     time: f64,
     texts: Vec<(String, Rect)>,
     commands: Vec<ViewportCommand>,
@@ -29,9 +28,14 @@ struct Window {
 
 impl Window {
     fn open(path: &Path) -> Self {
+        Self::start(App::new(Some(path.to_owned())))
+    }
+}
+
+impl<A: eframe::App> Window<A> {
+    fn start(app: A) -> Self {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
-        let app = App::new(Some(path.to_owned()));
         let mut window = Self {
             ctx,
             app,
@@ -474,4 +478,64 @@ fn removes_recent_solutions() {
     remove(&mut window, &own);
     assert!(!window.shows("Zuletzt geöffnet"));
     assert!(project.0.join("App.csproj").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn setup_installs_where_the_user_wants() {
+    use crate::{install::TestPlaces, setup::Setup};
+    let test = TestPlaces::new("setup");
+    let program = test.root.join("setup.exe");
+    std::fs::write(&program, "programm").unwrap();
+    let open = || {
+        let dir = test.places.dir();
+        let mut setup = Setup::new(test.places.clone(), program.clone(), dir, false);
+        setup.start = false;
+        Window::start(setup)
+    };
+    let closes = |window: &Window<Setup>| window.commands.contains(&ViewportCommand::Close);
+    let version = env!("CARGO_PKG_VERSION");
+
+    let mut window = open();
+    assert!(window.shows(&format!("FerroSharp {version} installieren")));
+    let old = test.places.dir().display().to_string();
+    let change = |window: &mut Window<Setup>, dir: &str| {
+        let field = window.texts.iter().find(|(text, _)| text.contains(":\\"));
+        let field = field.unwrap().1.center();
+        window.click_at(field, PointerButton::Primary);
+        window.key(CTRL, Key::A);
+        window.frame(vec![Event::Text(dir.to_owned())], false);
+        window.settle();
+    };
+    change(&mut window, "C:");
+    window.click("Installieren");
+    assert!(window.shows("Bitte einen vollständigen Pfad angeben"));
+    assert!(test.places.installed_version().is_none());
+
+    let mut window = open();
+    let own = test.root.join("Eigener Ordner");
+    change(&mut window, &own.display().to_string());
+    window.click("Verknüpfung auf dem Desktop anlegen");
+    let position = window.find("Installieren").unwrap().center();
+    window.frame(vec![Event::PointerMoved(position)], false);
+    let mut closed = false;
+    for pressed in [true, false] {
+        let event = Event::PointerButton {
+            pos: position,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(vec![event], false);
+        closed |= closes(&window);
+    }
+    assert!(closed, "{:?}", window.texts);
+    assert_eq!(
+        std::fs::read(own.join("ferrosharp.exe")).unwrap(),
+        b"programm"
+    );
+    assert!(test.has_desktop_shortcut() && !Path::new(&old).exists());
+
+    // Installed by now, so the window offers to do it again.
+    assert!(open().shows("erneut installieren"));
 }

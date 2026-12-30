@@ -6,6 +6,16 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unveröffentlicht]
 
+## [0.2.2] - 2026-12-30
+
+### Hinzugefügt
+
+- Das Setup hat ein eigenes Fenster. Der Ordner für die Installation ist frei
+  wählbar, und auf Wunsch entsteht eine Verknüpfung auf dem Desktop. Ein erneuter
+  Start des Setups ändert beides nachträglich, eine Installation im bisherigen
+  Ordner wird dabei entfernt.
+- `--install --quiet` versteht `--dir`, `--desktop` und `--no-desktop`.
+
 ## [0.2.1] - 2026-12-30
 
 ### Hinzugefügt
@@ -45,7 +55,8 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 - Automatisches Speichern mit Schutz vor dem Überschreiben fremder Änderungen.
 - Build der Solution oder einzelner Projekte mit anklickbarer Fehlerliste.
 
-[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.2.1...main
+[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.2.2...main
+[0.2.2]: https://github.com/DGA06/FerroSharp/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/DGA06/FerroSharp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DGA06/FerroSharp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/DGA06/FerroSharp/tree/v0.1.0

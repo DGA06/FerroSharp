@@ -11,6 +11,8 @@ mod install;
 mod lexer;
 mod licenses;
 mod settings;
+#[cfg(windows)]
+mod setup;
 mod solution;
 mod tab;
 mod theme;
