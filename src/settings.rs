@@ -21,6 +21,8 @@ pub struct Settings {
     pub font_size: f32,
     /// Reopen the last solution on start.
     pub reopen: bool,
+    /// Look for a newer version on start.
+    pub check_updates: bool,
     /// Most recent first.
     pub sessions: Vec<Session>,
 }
@@ -30,6 +32,7 @@ impl Default for Settings {
         Self {
             font_size: 14.0,
             reopen: false,
+            check_updates: true,
             sessions: Vec::new(),
         }
     }

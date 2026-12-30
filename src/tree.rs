@@ -441,9 +441,13 @@ mod tests {
             folder: folder.into(),
             legacy: false,
             missing: false,
+            build_after: vec![],
+            listed: String::new(),
+            excluded: vec![],
         };
         let solution = Solution {
             path: "All.sln".into(),
+            base: "All.sln".into(),
             projects: vec![
                 project("A", ""),
                 project("B", "src/tools"),

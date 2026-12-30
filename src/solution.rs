@@ -21,6 +21,12 @@ pub struct Project {
     pub legacy: bool,
     /// Listed in the solution, but the file does not exist.
     pub missing: bool,
+    /// Projects the solution builds first without a reference in the project.
+    pub build_after: Vec<PathBuf>,
+    /// The path exactly as the solution spells it, with backslashes.
+    pub listed: String,
+    /// Configurations in which the solution leaves this project out, `*` for all.
+    pub excluded: Vec<String>,
 }
 
 impl Project {
@@ -36,7 +42,17 @@ impl Project {
             folder,
             legacy,
             missing,
+            build_after: Vec::new(),
+            listed: String::new(),
+            excluded: Vec::new(),
         }
+    }
+
+    pub fn is_built_in(&self, configuration: &str) -> bool {
+        !self
+            .excluded
+            .iter()
+            .any(|e| e == "*" || e.eq_ignore_ascii_case(configuration))
     }
 
     pub fn dir(&self) -> &Path {
@@ -48,6 +64,8 @@ impl Project {
 pub struct Solution {
     /// The opened solution or project file, or a plain folder.
     pub path: PathBuf,
+    /// The solution behind a filter, otherwise the same as `path`.
+    pub base: PathBuf,
     pub projects: Vec<Project>,
     /// Loose files shown in solution folders: (folder, path).
     pub items: Vec<(String, PathBuf)>,
@@ -75,7 +93,7 @@ fn stem(path: &Path) -> String {
 }
 
 /// Joins a path from a project file and resolves `..` without touching disk.
-fn join(base: &Path, relative: &str) -> PathBuf {
+pub fn join(base: &Path, relative: &str) -> PathBuf {
     let relative = relative.replace('\\', std::path::MAIN_SEPARATOR_STR);
     let mut result = PathBuf::new();
     for component in base.join(relative).components() {
@@ -106,6 +124,7 @@ impl Solution {
         let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let mut solution = Self {
             path: path.clone(),
+            base: path.clone(),
             projects: Vec::new(),
             items: Vec::new(),
             configurations: Vec::new(),
@@ -176,9 +195,12 @@ impl Solution {
             path: String,
             is_folder: bool,
             items: Vec<String>,
+            build_after: Vec<String>,
         }
         let mut entries: Vec<Entry> = Vec::new();
         let mut parents: HashMap<String, String> = HashMap::new();
+        // (project, configuration) and whether any platform of it is built.
+        let mut built: HashMap<(String, String), bool> = HashMap::new();
         let mut section = "";
         for line in text.lines().map(str::trim) {
             if line.starts_with("Project(") {
@@ -191,6 +213,7 @@ impl Solution {
                         path: path.to_owned(),
                         is_folder: kind.eq_ignore_ascii_case(SOLUTION_FOLDER),
                         items: Vec::new(),
+                        build_after: Vec::new(),
                     });
                 }
             } else if line.starts_with("GlobalSection(") || line.starts_with("ProjectSection(") {
@@ -202,6 +225,20 @@ impl Solution {
                 match section {
                     "NestedProjects" => {
                         parents.insert(key.to_uppercase(), value.to_uppercase());
+                    }
+                    "ProjectConfigurationPlatforms" => {
+                        // {guid}.Debug|Any CPU.Build.0
+                        if let Some((guid, rest)) = key.split_once('.')
+                            && let Some((configuration, rest)) = rest.split_once('|')
+                        {
+                            let key = (guid.to_uppercase(), configuration.to_owned());
+                            *built.entry(key).or_default() |= rest.ends_with(".Build.0");
+                        }
+                    }
+                    "ProjectDependencies" => {
+                        if let Some(entry) = entries.last_mut() {
+                            entry.build_after.push(key.to_uppercase());
+                        }
                     }
                     "SolutionItems" => {
                         if let Some(entry) = entries.last_mut() {
@@ -245,8 +282,19 @@ impl Solution {
                 }
             } else {
                 let path = join(dir, &entry.path);
-                self.projects
-                    .push(Project::new(entry.name.clone(), path, folder));
+                let mut project = Project::new(entry.name.clone(), path, folder);
+                project.build_after = entries
+                    .iter()
+                    .filter(|other| entry.build_after.contains(&other.guid))
+                    .map(|other| join(dir, &other.path))
+                    .collect();
+                project.listed = entry.path.clone();
+                project.excluded = built
+                    .iter()
+                    .filter(|((guid, _), built)| *guid == entry.guid && !**built)
+                    .map(|((_, configuration), _)| configuration.clone())
+                    .collect();
+                self.projects.push(project);
             }
         }
     }
@@ -266,8 +314,25 @@ impl Solution {
             match node.tag_name().name() {
                 "Project" => {
                     if let Some(path) = node.attribute("Path") {
+                        let listed = path.replace('/', "\\");
                         let path = join(dir, path);
-                        self.projects.push(Project::new(stem(&path), path, folder));
+                        let mut project = Project::new(stem(&path), path, folder);
+                        project.listed = listed;
+                        project.excluded = node
+                            .children()
+                            .filter(|n| n.has_tag_name("Build"))
+                            .filter(|n| n.attribute("Project") == Some("false"))
+                            .filter_map(|n| {
+                                let rule = n.attribute("Solution").unwrap_or("*|*");
+                                Some(rule.strip_suffix("|*")?.to_owned())
+                            })
+                            .collect();
+                        project.build_after = node
+                            .children()
+                            .filter(|n| n.has_tag_name("BuildDependency"))
+                            .filter_map(|n| Some(join(dir, n.attribute("Project")?)))
+                            .collect();
+                        self.projects.push(project);
                     }
                 }
                 "File" => {
@@ -313,6 +378,7 @@ impl Solution {
             .iter()
             .map(|p| join(full.dir(), p))
             .collect();
+        self.base = full.base;
         self.projects = full.projects;
         self.projects.retain(|p| wanted.contains(&p.path));
         self.items = full.items;
@@ -519,6 +585,7 @@ mod tests {
     fn empty() -> Solution {
         Solution {
             path: PathBuf::new(),
+            base: PathBuf::new(),
             projects: vec![],
             items: vec![],
             configurations: vec![],
@@ -540,12 +607,21 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "src\App\App.csproj", "{BBBBBBBB-0000-0000-0000-000000000001}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lib", "..\Lib\Lib.csproj", "{bbbbbbbb-0000-0000-0000-000000000002}"
+	ProjectSection(ProjectDependencies) = postProject
+		{BBBBBBBB-0000-0000-0000-000000000001} = {BBBBBBBB-0000-0000-0000-000000000001}
+	EndProjectSection
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Debug|x64 = Debug|x64
 		Staging|Any CPU = Staging|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{BBBBBBBB-0000-0000-0000-000000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BBBBBBBB-0000-0000-0000-000000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BBBBBBBB-0000-0000-0000-000000000001}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{BBBBBBBB-0000-0000-0000-000000000001}.Staging|Any CPU.ActiveCfg = Debug|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{BBBBBBBB-0000-0000-0000-000000000001} = {AAAAAAAA-0000-0000-0000-000000000001}
@@ -562,6 +638,9 @@ EndGlobal
         assert_eq!(app.path, base.join("src").join("App").join("App.csproj"));
         let lib: PathBuf = ["C:", "work", "Lib", "Lib.csproj"].iter().collect();
         assert_eq!(s.projects[1].path, lib);
+        assert_eq!(s.projects[1].listed, "..\\Lib\\Lib.csproj");
+        assert!(app.is_built_in("Debug") && !app.is_built_in("Staging"));
+        assert_eq!(s.projects[1].build_after, [s.projects[0].path.clone()]);
         assert_eq!(s.projects[1].folder, "");
     }
 
@@ -571,13 +650,16 @@ EndGlobal
         let text = r#"<Solution>
   <Configurations><BuildType Name="Debug" /><BuildType Name="Live" /></Configurations>
   <Folder Name="/src/tools/"><Project Path="a/B.csproj" /><File Path="readme.md" /></Folder>
-  <Project Path="C.csproj"><BuildType Project="Debug" /></Project>
+  <Project Path="C.csproj"><BuildType Project="Debug" /><BuildDependency Project="a/B.csproj" /><Build Solution="Live|*" Project="false" /></Project>
 </Solution>"#;
         s.read_slnx(text, Path::new("base")).unwrap();
         assert_eq!(s.configurations, ["Debug", "Live"]);
         assert_eq!(s.projects[0].name, "B");
         assert_eq!(s.projects[0].folder, "src/tools");
+        assert_eq!(s.projects[0].listed, "a\\B.csproj");
+        assert!(s.projects[1].is_built_in("Debug") && !s.projects[1].is_built_in("Live"));
         assert_eq!(s.projects[1].folder, "");
+        assert_eq!(s.projects[1].build_after, [s.projects[0].path.clone()]);
         assert_eq!(s.items.len(), 1);
         assert!(empty().read_slnx("<Solution>", Path::new("")).is_err());
     }

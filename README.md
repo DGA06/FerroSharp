@@ -17,7 +17,10 @@ braucht.
 - **Automatisch speichern:** 0,6 Sekunden nach der letzten Eingabe, beim Wechsel
   in ein anderes Programm und vor jedem Build
 - **Build:** ganze Solution oder einzelnes Projekt, mit Ausgabe, anklickbarer
-  Fehlerliste und Markierung im Code
+  Fehlerliste und Markierung im Code. Gebaut wird nur, was sich geändert hat
+- **Updates:** Hinweis beim Start, Installation mit einem Klick
+
+Was sich zwischen den Versionen ändert, steht im [Changelog](CHANGELOG.md).
 
 Noch nicht enthalten: Autovervollständigung, Gehe zu Definition, Refactorings,
 Debugger, Testausführung, NuGet- und Git-Oberfläche.
@@ -29,6 +32,39 @@ Debugger, Testausführung, NuGet- und Git-Oberfläche.
 - Hat ein anderes Programm die Datei geändert, zum Beispiel Git beim Wechsel des
   Branches, wird nichts überschrieben. Die IDE fragt, welche Version gelten soll.
 - Dateien ohne ungespeicherte Änderungen werden einfach neu geladen.
+
+### Nur Geändertes bauen
+
+FerroSharp merkt sich nach jedem erfolgreichen Build den Stand aller Dateien eines
+Projekts. Der nächste Build umfasst nur geänderte Projekte und die, die davon
+abhängen. Gemessen mit 40 kleinen Projekten:
+
+| Situation | vorher | jetzt |
+| --- | --- | --- |
+| nichts geändert | 3,6 s | 0,05 s |
+| ein Projekt geändert | 3,2 s | 1,3 s |
+
+- Der erste Build nach dem Start umfasst alle Projekte, ebenso
+  „Solution neu erstellen“.
+- Kann FerroSharp ein Projekt nicht sicher beurteilen, zum Beispiel wegen eigener
+  Befehle vor dem Build oder unbekannter Variablen in Pfaden, wird es immer an
+  MSBuild übergeben. Die Ausgabe nennt den Grund.
+
+## Installation
+
+`ferrosharp-setup.exe` aus dem
+[neuesten Release](https://github.com/DGA06/FerroSharp/releases/latest)
+herunterladen und starten. Die Installation gilt für den angemeldeten Benutzer,
+liegt unter `%LOCALAPPDATA%\Programs\FerroSharp` und braucht keine
+Administratorrechte. Entfernen lässt sie sich über die Windows-Einstellungen,
+Projekte und Einstellungen bleiben dabei erhalten.
+
+Die Datei ist nicht signiert, SmartScreen kann deshalb beim ersten Start warnen.
+Für die Verteilung im Netzwerk gibt es `--install --quiet` und
+`--uninstall --quiet`.
+
+Beim Start fragt FerroSharp bei GitHub nach der neuesten Version. Abschalten lässt
+sich das unter **Hilfe**.
 
 ## Voraussetzungen
 
@@ -101,14 +137,42 @@ vorgewärmten Compiler.
 | `src/tab.rs` | automatisches Speichern und Konflikte |
 | `src/solution.rs` | Solutions und Projektdateien |
 | `src/build.rs` | Builds ausführen und auswerten |
+| `src/incremental.rs` | erkennen, welche Projekte sich geändert haben |
+| `src/install.rs` | Installation und Deinstallation |
+| `src/licenses.rs` | Lizenztexte für die Anzeige im Programm |
+| `src/update.rs` | nach neuen Versionen suchen und sie einspielen |
 | `src/editor.rs`, `src/tree.rs`, `src/app.rs` | Oberfläche |
 
 ```powershell
 cargo test
 ```
 
-Die Tests mit echten Builds brauchen .NET SDK und Build Tools:
+Die Tests mit echten Builds brauchen .NET SDK, Build Tools und Internet:
 
 ```powershell
 cargo test -- --include-ignored
 ```
+
+### Release
+
+1. Version in `Cargo.toml` erhöhen und im [Changelog](CHANGELOG.md) den Abschnitt
+   „Unveröffentlicht“ zur neuen Version machen.
+2. `.\release.ps1` baut `ferrosharp-setup.exe`.
+3. Auf GitHub ein Release mit dem Tag `vX.Y.Z` und dieser Datei anlegen, die
+   Einträge aus dem Changelog als Beschreibung. Installierte Versionen finden das
+   Update dann von selbst.
+
+Ändern sich die Abhängigkeiten, schreibt `.\licenses.ps1` die Liste der
+Lizenztexte neu. Es bricht ab, wenn eine Bibliothek eine Lizenz hat, die noch
+nicht geprüft ist.
+
+## Lizenz
+
+FerroSharp steht unter der [MIT-Lizenz](LICENSE). Die Lizenzen der enthaltenen
+Bibliotheken und Schriften stehen in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) und im Programm unter
+**Hilfe → Lizenzen**.
+
+FerroSharp ist ein unabhängiges Projekt und steht in keiner Verbindung zu
+Microsoft oder JetBrains. Visual Studio, .NET und Windows sind Marken von
+Microsoft, ReSharper ist eine Marke von JetBrains.

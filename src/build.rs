@@ -1,12 +1,13 @@
 //! Runs builds in the background and turns MSBuild output into an error list.
 
+use crate::incremental::{Cache, Plan};
 use crate::solution::Solution;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,118 +106,268 @@ fn split_position(origin: &str) -> (&str, usize, usize) {
 #[derive(Debug)]
 pub enum BuildEvent {
     Line(String),
-    Finished { success: bool, duration: Duration },
+    /// The build tools could not be started at all.
+    NotStarted(String),
+    Finished {
+        success: bool,
+        /// Nothing had changed, so nothing was started.
+        up_to_date: bool,
+        duration: Duration,
+    },
+}
+
+/// What to build.
+struct Request {
+    solution: Solution,
+    target: PathBuf,
+    configuration: String,
+    rebuild: bool,
 }
 
 pub struct Build {
     pub events: Receiver<BuildEvent>,
     pub started: Instant,
-    job: Arc<Job>,
-    cancelled: Arc<AtomicBool>,
+    process: Arc<Process>,
+}
+
+/// The running build tools, shared between the window and the build thread.
+#[derive(Default)]
+struct Process {
+    job: Mutex<Option<Job>>,
+    cancelled: AtomicBool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Build {
-    /// Starts building `target`. `notify` is called whenever events arrive.
+    /// Starts building the projects of `target` that changed since the last
+    /// build recorded in `cache`. `notify` is called whenever events arrive.
     pub fn start(
+        cache: &Arc<Mutex<Cache>>,
         solution: &Solution,
         target: &Path,
         configuration: &str,
         rebuild: bool,
         notify: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self, String> {
-        let mut command = build_command(solution, target, configuration, rebuild)?;
-        command
-            .current_dir(target.parent().unwrap_or(Path::new(".")))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_console(&mut command);
-
+    ) -> Self {
+        let request = Request {
+            solution: solution.clone(),
+            target: target.to_owned(),
+            configuration: configuration.to_owned(),
+            rebuild,
+        };
         let (sender, events) = channel();
-        let program = Path::new(command.get_program());
-        let name = program.file_name().unwrap_or_default();
-        let name = name.to_string_lossy().into_owned();
-        let arguments: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
-        let _ = sender.send(BuildEvent::Line(format!(
-            "> {name} {}",
-            arguments.join(" ")
-        )));
-
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Der Build konnte nicht gestartet werden ({name}): {e}"))?;
-        let job = Arc::new(Job::new(&child));
         let started = Instant::now();
-        let notify = Arc::new(notify);
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let stderr = child.stderr.take().expect("stderr is piped");
-        let readers = [
-            read_lines(stdout, sender.clone(), notify.clone()),
-            read_lines(stderr, sender.clone(), notify.clone()),
-        ];
-        let thread_job = job.clone();
+        let process = Arc::new(Process::default());
+        let (cache, thread_process) = (cache.clone(), process.clone());
+        // Looking for changes reads many files, so it happens in the thread.
         std::thread::spawn(move || {
-            let status = child.wait();
-            // Ends compiler servers and MSBuild nodes that would otherwise stay
-            // resident for minutes, and with them any inherited pipe.
-            thread_job.kill();
-            for reader in readers {
-                let _ = reader.join();
-            }
+            let notify = Arc::new(notify);
+            let result = run(&request, &cache, &thread_process, &sender, &notify);
+            let (success, up_to_date) = match result {
+                Ok(outcome) => (outcome != Outcome::Failed, outcome == Outcome::UpToDate),
+                Err(error) => {
+                    let _ = sender.send(BuildEvent::NotStarted(error));
+                    (false, false)
+                }
+            };
             let _ = sender.send(BuildEvent::Finished {
-                success: status.is_ok_and(|s| s.success()),
+                success,
+                up_to_date,
                 duration: started.elapsed(),
             });
             notify();
         });
-        Ok(Self {
+        Self {
             events,
             started,
-            job,
-            cancelled: Arc::new(AtomicBool::new(false)),
-        })
+            process,
+        }
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-        self.job.kill();
+        self.process.cancelled.store(true, Ordering::SeqCst);
+        if let Some(job) = &*lock(&self.process.job) {
+            job.kill();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.process.cancelled.load(Ordering::SeqCst)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Built,
+    UpToDate,
+    Failed,
+}
+
+fn run(
+    request: &Request,
+    cache: &Mutex<Cache>,
+    process: &Process,
+    sender: &Sender<BuildEvent>,
+    notify: &Arc<impl Fn() + Send + Sync + 'static>,
+) -> Result<Outcome, String> {
+    let print = |line: String| {
+        let _ = sender.send(BuildEvent::Line(line));
+        notify();
+    };
+    let plan = Plan::new(
+        &lock(cache),
+        &request.solution,
+        &request.target,
+        &request.configuration,
+        request.rebuild,
+    );
+    if plan.stale_count() == 0 && plan.total() > 0 {
+        print(format!(
+            "Keine Änderungen seit dem letzten Build ({} Projekte geprüft)",
+            plan.total()
+        ));
+        return Ok(Outcome::UpToDate);
+    }
+    plan.describe().into_iter().for_each(&print);
+
+    let filter = plan.filter().map(TemporaryFile::new).transpose()?;
+    let target = filter.as_ref().map_or(&*request.target, |f| &f.0);
+    let mut command = build_command(request, target, plan.restore)?;
+    command
+        .current_dir(request.target.parent().unwrap_or(Path::new(".")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut command);
+    let program = Path::new(command.get_program());
+    let name = program.file_name().unwrap_or_default();
+    let name = name.to_string_lossy().into_owned();
+    let arguments: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+    print(format!("> {name} {}", arguments.join(" ")));
+
+    let mut child = {
+        let mut job = lock(&process.job);
+        // Cancelled while looking for changes.
+        if process.cancelled.load(Ordering::SeqCst) {
+            return Ok(Outcome::Failed);
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| format!("Der Build konnte nicht gestartet werden ({name}): {e}"))?;
+        *job = Some(Job::new(&child));
+        child
+    };
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let readers = [
+        read_lines(stdout, sender.clone(), notify.clone()),
+        read_lines(stderr, sender.clone(), notify.clone()),
+    ];
+    let status = child.wait();
+    // Ends compiler servers and MSBuild nodes that would otherwise stay
+    // resident for minutes, and with them any inherited pipe.
+    if let Some(job) = lock(&process.job).take() {
+        job.kill();
+    }
+    let (mut outputs, mut tool_failed) = (Vec::new(), false);
+    for reader in readers {
+        let summary = reader.join().unwrap_or_default();
+        outputs.extend(summary.outputs);
+        tool_failed |= summary.tool_failed;
+    }
+    if status.is_ok_and(|s| s.success()) {
+        plan.finish(&mut lock(cache), &outputs);
+        return Ok(Outcome::Built);
+    }
+    if tool_failed {
+        lock(cache).forget(&plan);
+    }
+    Ok(Outcome::Failed)
+}
+
+/// Deleted when it goes out of scope.
+struct TemporaryFile(PathBuf);
+
+impl TemporaryFile {
+    fn new(filter: String) -> Result<Self, String> {
+        static NUMBER: AtomicU32 = AtomicU32::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("ferrosharp-{}-{number}.slnf", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, filter)
+            .map_err(|e| format!("{} kann nicht geschrieben werden: {e}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// What the build thread needs to know about the output.
+#[derive(Default)]
+struct Summary {
+    /// Built projects and the files they wrote.
+    outputs: Vec<(String, PathBuf)>,
+    /// An error of MSBuild, NuGet or the SDK, not of the compiler.
+    tool_failed: bool,
+}
+
+impl Summary {
+    fn add(&mut self, line: &str) {
+        if let Some(output) = parse_output(line) {
+            self.outputs.push(output);
+        } else if let Some(d) = parse_diagnostic(line) {
+            self.tool_failed |= d.severity == Severity::Error
+                && ["MSB", "NETSDK", "NU"]
+                    .iter()
+                    .any(|p| d.code.starts_with(p));
+        }
+    }
+}
+
+/// `  App -> C:\App\bin\Debug\App.dll`
+fn parse_output(line: &str) -> Option<(String, PathBuf)> {
+    let (project, file) = line.trim().split_once(" -> ")?;
+    let file = PathBuf::from(file);
+    file.is_absolute().then(|| (project.to_owned(), file))
 }
 
 fn read_lines(
     stream: impl Read + Send + 'static,
     sender: Sender<BuildEvent>,
     notify: Arc<impl Fn() + Send + Sync + 'static>,
-) -> std::thread::JoinHandle<()> {
+) -> std::thread::JoinHandle<Summary> {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut bytes = Vec::new();
+        let mut summary = Summary::default();
         while reader.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
             let line = decode_console(bytes.trim_ascii_end());
             bytes.clear();
-            if sender.send(BuildEvent::Line(line)).is_err() {
-                return;
-            }
+            summary.add(&line);
+            // Keeps reading without a window, or the build would get stuck.
+            let _ = sender.send(BuildEvent::Line(line));
             notify();
         }
+        summary
     })
 }
 
-fn build_command(
-    solution: &Solution,
-    target: &Path,
-    configuration: &str,
-    rebuild: bool,
-) -> Result<Command, String> {
+/// `target` is the requested target or a filter for it.
+fn build_command(request: &Request, target: &Path, restore: bool) -> Result<Command, String> {
     // Classic projects only build with the MSBuild of Visual Studio.
-    let legacy = solution
-        .projects
-        .iter()
-        .any(|p| p.legacy && (target == solution.path || target == p.path));
+    let legacy =
+        request.solution.projects.iter().any(|p| {
+            p.legacy && (request.target == request.solution.path || request.target == p.path)
+        });
     let mut command;
     if legacy {
         let msbuild = find_msbuild().ok_or(
@@ -224,16 +375,14 @@ fn build_command(
              Bitte die \"Build Tools für Visual Studio\" installieren.",
         )?;
         command = Command::new(msbuild);
-        command.arg(target).args([
-            "/restore",
-            "/m",
-            "/p:RestorePackagesConfig=true",
-            "/nologo",
-            "/v:minimal",
-            "/nodeReuse:false",
-        ]);
-        command.arg(format!("/p:Configuration={configuration}"));
-        if rebuild {
+        command
+            .arg(target)
+            .args(["/m", "/nologo", "/v:minimal", "/nodeReuse:false"]);
+        if restore {
+            command.args(["/restore", "/p:RestorePackagesConfig=true"]);
+        }
+        command.arg(format!("/p:Configuration={}", request.configuration));
+        if request.rebuild {
             command.arg("/t:Rebuild");
         }
     } else {
@@ -243,9 +392,12 @@ fn build_command(
             "-v:minimal",
             "-nodeReuse:false",
             "-c",
-            configuration,
+            &request.configuration,
         ]);
-        if rebuild {
+        if !restore {
+            command.arg("--no-restore");
+        }
+        if request.rebuild {
             command.arg("-t:Rebuild");
         }
     }
@@ -424,10 +576,48 @@ mod tests {
         }
     }
 
-    /// Runs a real build and returns success, output and messages.
-    fn build(project: &Path, configuration: &str) -> (bool, Vec<String>, Vec<Diagnostic>) {
-        let solution = Solution::open(project).unwrap();
-        let build = Build::start(&solution, project, configuration, false, || {}).unwrap();
+    #[test]
+    fn finds_written_files() {
+        let file = std::env::temp_dir().join("a -> b").join("App.dll");
+        let (project, path) = parse_output(&format!("  My.App -> {}", file.display())).unwrap();
+        assert_eq!((project.as_str(), path), ("My.App", file));
+        assert!(parse_output("  Paket -> 1.0").is_none());
+    }
+
+    #[derive(Debug)]
+    struct Result {
+        success: bool,
+        up_to_date: bool,
+        lines: Vec<String>,
+        diagnostics: Vec<Diagnostic>,
+    }
+
+    impl Result {
+        /// Projects that MSBuild looked at.
+        fn visited(&self) -> Vec<String> {
+            let outputs = self.lines.iter().filter_map(|line| parse_output(line));
+            let mut names: Vec<String> = outputs.map(|(project, _)| project).collect();
+            names.sort();
+            names.dedup();
+            names
+        }
+    }
+
+    type SharedCache = Arc<Mutex<Cache>>;
+
+    fn build_with(cache: &SharedCache, target: &Path, configuration: &str) -> Result {
+        let solution = Solution::open(target).unwrap();
+        wait(&Build::start(
+            cache,
+            &solution,
+            target,
+            configuration,
+            false,
+            || {},
+        ))
+    }
+
+    fn wait(build: &Build) -> Result {
         let (mut lines, mut diagnostics) = (Vec::new(), Vec::new());
         loop {
             match build.events.recv_timeout(Duration::from_secs(180)).unwrap() {
@@ -435,9 +625,27 @@ mod tests {
                     diagnostics.extend(parse_diagnostic(&line));
                     lines.push(line);
                 }
-                BuildEvent::Finished { success, .. } => return (success, lines, diagnostics),
+                BuildEvent::NotStarted(error) => panic!("{error}"),
+                BuildEvent::Finished {
+                    success,
+                    up_to_date,
+                    ..
+                } => {
+                    return Result {
+                        success,
+                        up_to_date,
+                        lines,
+                        diagnostics,
+                    };
+                }
             }
         }
+    }
+
+    /// Runs a real build and returns success, output and messages.
+    fn build(project: &Path, configuration: &str) -> (bool, Vec<String>, Vec<Diagnostic>) {
+        let result = build_with(&SharedCache::default(), project, configuration);
+        (result.success, result.lines, result.diagnostics)
     }
 
     fn write_project(name: &str, project: &str, source: &str) -> PathBuf {
@@ -515,7 +723,8 @@ mod tests {
             GOOD,
         );
         let solution = Solution::open(&project).unwrap();
-        let build = Build::start(&solution, &project, "Debug", false, || {}).unwrap();
+        let cache = SharedCache::default();
+        let build = Build::start(&cache, &solution, &project, "Debug", false, || {});
         std::thread::sleep(Duration::from_secs(4));
         build.cancel();
         let cancelled = Instant::now();
@@ -525,5 +734,165 @@ mod tests {
         ) {}
         assert!(cancelled.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
+
+    /// Two chains, `A <- B` and `C <- D`, and `E`, which `Release` leaves out.
+    fn write_solution(name: &str, project: impl Fn(&str, Option<&str>) -> String) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ferrosharp-{name}-{}", std::process::id()));
+        let mut text = "Microsoft Visual Studio Solution File, Format Version 12.00\r\n".to_owned();
+        let mut platforms = String::new();
+        let all = [
+            ("A", None),
+            ("B", Some("A")),
+            ("C", None),
+            ("D", Some("C")),
+            ("E", None),
+        ];
+        for (project_name, reference) in all {
+            let folder = dir.join(project_name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let base = reference.map(|r| format!(" : {r}")).unwrap_or_default();
+            let class = format!("public class {project_name}{base} {{ }}\r\n");
+            std::fs::write(folder.join("Class.cs"), class).unwrap();
+            let file = format!("{project_name}.csproj");
+            std::fs::write(folder.join(&file), project(project_name, reference)).unwrap();
+            let guid = format!("{{00000000-0000-0000-0000-00000000000{project_name}}}");
+            text += &format!(
+                "Project(\"{{9A19103F-16F7-4668-BE54-9A1E7A4F7556}}\") = \"{project_name}\", \"{project_name}\\{file}\", \"{guid}\"\r\nEndProject\r\n"
+            );
+            for c in ["Debug", "Release"] {
+                platforms += &format!("\t\t{guid}.{c}|Any CPU.ActiveCfg = {c}|Any CPU\r\n");
+                if (c, project_name) != ("Release", "E") {
+                    platforms += &format!("\t\t{guid}.{c}|Any CPU.Build.0 = {c}|Any CPU\r\n");
+                }
+            }
+        }
+        text += "Global\r\n\tGlobalSection(SolutionConfigurationPlatforms) = preSolution\r\n\t\tDebug|Any CPU = Debug|Any CPU\r\n\t\tRelease|Any CPU = Release|Any CPU\r\n\tEndGlobalSection\r\n\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\r\n";
+        text += &(platforms + "\tEndGlobalSection\r\nEndGlobal\r\n");
+        let path = dir.join("All.sln");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn check_solution(solution: &Path) {
+        let cache = SharedCache::default();
+        let source = |project: &str| solution.with_file_name(project).join("Class.cs");
+        let add = |project: &str, code: &str| {
+            let old = std::fs::read_to_string(source(project)).unwrap();
+            std::fs::write(source(project), format!("{old}{code}\r\n")).unwrap();
+            old
+        };
+        let dll = |project: &str| {
+            let bin = solution.with_file_name(project).join("bin");
+            let mut found = vec![bin];
+            while let Some(path) = found.pop() {
+                if path.ends_with(format!("{project}.dll")) {
+                    return std::fs::metadata(&path).unwrap().modified().unwrap();
+                }
+                found.extend(
+                    std::fs::read_dir(path)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path()),
+                );
+            }
+            panic!("{project}.dll fehlt")
+        };
+        let run = || build_with(&cache, solution, "Debug");
+
+        let first = run();
+        assert!(first.success && !first.up_to_date, "{first:#?}");
+        assert_eq!(first.visited(), ["A", "B", "C", "D", "E"]);
+        let second = run();
+        assert!(second.success && second.up_to_date, "{second:#?}");
+
+        // Only D is compiled, C is just what it needs.
+        let (c, d) = (dll("C"), dll("D"));
+        add("D", "class New { }");
+        let changed = run();
+        assert!(changed.success, "{changed:#?}");
+        assert_eq!(changed.visited(), ["C", "D"]);
+        assert!(dll("C") == c && dll("D") != d);
+        assert!(run().up_to_date);
+
+        // A changed project reaches its users.
+        add("A", "public class Extra { }");
+        let changed = run();
+        assert_eq!(changed.visited(), ["A", "B"]);
+        assert!(run().up_to_date);
+
+        // Errors stay until they are fixed.
+        let good = add("E", "fehler");
+        for _ in 0..2 {
+            let failed = run();
+            assert!(!failed.success, "{failed:#?}");
+            assert!(
+                failed
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.file == Some(source("E")))
+            );
+        }
+        std::fs::write(source("E"), good).unwrap();
+        assert!(run().success);
+        assert!(run().up_to_date);
+
+        // Deleted output comes back.
+        std::fs::remove_dir_all(solution.with_file_name("E").join("bin")).unwrap();
+        assert_eq!(run().visited(), ["E"]);
+        dll("E");
+
+        // The other configuration is separate and leaves E out.
+        let release = build_with(&cache, solution, "Release");
+        assert!(release.success, "{release:#?}");
+        assert_eq!(release.visited(), ["A", "B", "C", "D"]);
+        assert!(build_with(&cache, solution, "Release").up_to_date);
+        assert!(run().up_to_date);
+        std::fs::remove_dir_all(solution.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "braucht das .NET SDK"]
+    fn builds_only_changed_sdk_projects() {
+        check_solution(&write_solution("IncSdk", |_, reference| {
+            let reference = reference.map_or(String::new(), |r| {
+                format!(
+                    r#"<ItemGroup><ProjectReference Include="..\{r}\{r}.csproj" /></ItemGroup>"#
+                )
+            });
+            format!(
+                r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>{reference}</Project>"#
+            )
+        }));
+    }
+
+    #[test]
+    #[ignore = "braucht die Visual Studio Build Tools"]
+    fn builds_only_changed_classic_projects() {
+        check_solution(&write_solution("IncClassic", |name, reference| {
+            let reference = reference.map_or(String::new(), |r| {
+                format!(
+                    r#"<ProjectReference Include="..\{r}\{r}.csproj"><Project>{{00000000-0000-0000-0000-00000000000{r}}}</Project><Name>{r}</Name></ProjectReference>"#
+                )
+            });
+            format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{{00000000-0000-0000-0000-00000000000{name}}}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AssemblyName>{name}</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <FrameworkPathOverride>$(windir)\Microsoft.NET\Framework64\v4.0.30319</FrameworkPathOverride>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="Class.cs" />{reference}</ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>"#
+            )
+        }));
     }
 }

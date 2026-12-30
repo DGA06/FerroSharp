@@ -1,0 +1,43 @@
+# Changelog
+
+Alle spürbaren Änderungen an FerroSharp stehen in dieser Datei. Der Aufbau folgt
+[Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionsnummern
+folgen [Semantic Versioning](https://semver.org/lang/de/).
+
+## [Unveröffentlicht]
+
+## [0.2.0] - 2026-12-30
+
+### Hinzugefügt
+
+- Installation über `ferrosharp-setup.exe`: ohne Administratorrechte, mit Eintrag
+  im Startmenü und Deinstallation über die Windows-Einstellungen.
+- Beim Start sucht FerroSharp im Hintergrund nach einer neueren Version und bietet
+  sie in einer Leiste an. Ein Klick lädt sie, prüft die Prüfsumme und startet mit
+  derselben Solution neu. Unter **Hilfe** lässt sich die Suche abschalten oder von
+  Hand starten.
+- Die EXE hat jetzt ein Symbol und Versionsangaben.
+- FerroSharp steht unter der MIT-Lizenz. Die Lizenzen aller enthaltenen
+  Bibliotheken und Schriften zeigt **Hilfe → Lizenzen**.
+
+### Geändert
+
+- Ein Build umfasst nur noch Projekte, die sich seit dem letzten erfolgreichen
+  Build geändert haben, und die Projekte, die davon abhängen. Die Ausgabe nennt
+  sie mit dem Grund. Hat sich nichts geändert, wird MSBuild gar nicht erst
+  gestartet. Der erste Build nach dem Start umfasst weiterhin alle Projekte.
+
+## [0.1.0] - 2026-12-30
+
+### Hinzugefügt
+
+- Öffnen von `.sln`, `.slnx`, `.slnf` und einzelnen Projekten, auch im klassischen
+  Projektformat.
+- Editor mit Tabs, Syntax-Highlighting für C#, XML und JSON, Suchen und Ersetzen.
+- Anlegen, Umbenennen und Löschen von Dateien.
+- Automatisches Speichern mit Schutz vor dem Überschreiben fremder Änderungen.
+- Build der Solution oder einzelner Projekte mit anklickbarer Fehlerliste.
+
+[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.2.0...main
+[0.2.0]: https://github.com/DGA06/FerroSharp/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/DGA06/FerroSharp/tree/v0.1.0

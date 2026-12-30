@@ -75,6 +75,15 @@ impl Window {
         output.drop_without_applying_deltas();
     }
 
+    fn wait_for_build(&mut self) {
+        let start = Instant::now();
+        while self.shows("Build läuft") && start.elapsed() < Duration::from_secs(90) {
+            std::thread::sleep(Duration::from_millis(50));
+            self.frame(vec![], false);
+        }
+        self.settle();
+    }
+
     fn settle(&mut self) {
         (0..3).for_each(|_| self.frame(vec![], false));
     }
@@ -354,18 +363,20 @@ fn changed_solutions_are_read_again() {
 fn build_errors_lead_to_the_code() {
     let project = Project::new("build", SDK);
     let mut window = project.open();
+    window.key(CTRL_SHIFT, Key::B);
+    window.wait_for_build();
+    assert!(window.shows("Build erfolgreich"), "{:?}", window.texts);
+    window.key(CTRL_SHIFT, Key::B);
+    window.wait_for_build();
+    assert!(window.shows("Alles aktuell"), "{:?}", window.texts);
+
     window.double_click("Program.cs");
     window.key(CTRL, Key::End);
     window.type_text("fehler");
     // Building saves first, without waiting for autosave.
     window.key(CTRL_SHIFT, Key::B);
     assert!(project.read("Program.cs").ends_with("fehler"));
-    let start = Instant::now();
-    while window.shows("Build läuft") && start.elapsed() < Duration::from_secs(90) {
-        std::thread::sleep(Duration::from_millis(50));
-        window.frame(vec![], false);
-    }
-    window.settle();
+    window.wait_for_build();
     assert!(window.shows("Build fehlgeschlagen"), "{:?}", window.texts);
     window.key(CTRL, Key::Home);
     assert!(window.shows("Zeile 1, Spalte 1"));
@@ -377,4 +388,45 @@ fn build_errors_lead_to_the_code() {
     window.type_text("\n\n");
     window.key(Modifiers::NONE, Key::F8);
     assert!(window.shows("Zeile 7, Spalte"));
+}
+
+#[test]
+fn offers_updates() {
+    let project = Project::new("update", SDK);
+    let mut window = project.open();
+    assert!(!window.shows("ist verfügbar"));
+    let release = crate::update::Release::example();
+    window.app.updater.available = Some(release.clone());
+    window.settle();
+    assert!(window.shows("FerroSharp 999.0.0 ist verfügbar."));
+    window.click("Später");
+    window.settle();
+    assert!(!window.shows("ist verfügbar"));
+
+    // A failed download is reported and can be tried again.
+    window.app.updater.available = Some(release);
+    window.settle();
+    window.click("Aktualisieren und neu starten");
+    let start = Instant::now();
+    while !window.shows("Ungültige Adresse") && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+        window.frame(vec![], false);
+    }
+    assert!(window.shows("Ungültige Adresse"), "{:?}", window.texts);
+    assert!(window.shows("Aktualisieren und neu starten"));
+}
+
+#[test]
+fn shows_licenses() {
+    let project = Project::new("licenses", SDK);
+    let mut window = project.open();
+    window.click("Hilfe");
+    window.settle();
+    window.click("Lizenzen");
+    window.settle();
+    assert!(window.shows("MIT License"), "{:?}", window.texts);
+    assert!(window.shows("Copyright (c) 2026 DGA06"));
+    window.click("Schließen");
+    window.settle();
+    assert!(!window.shows("MIT License"));
 }

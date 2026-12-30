@@ -2,11 +2,13 @@
 
 use crate::build::{Build, BuildEvent, Diagnostic, Severity, parse_diagnostic};
 use crate::editor::{self, Decorations, Mark};
+use crate::incremental::Cache;
 use crate::settings::{Session, Settings};
 use crate::solution::{self, Solution};
 use crate::tab::{Problem, Tab};
 use crate::theme;
 use crate::tree::{self, Action, NewItem, Tree};
+use crate::update::{self, Event as UpdateEvent, Updater, Version};
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Context, Frame, Id, Key, Layout, Panel, RichText,
     ScrollArea, Sense, Ui, ViewportCommand, vec2,
@@ -15,6 +17,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_OUTPUT_LINES: usize = 50_000;
@@ -78,6 +81,7 @@ pub struct App {
     focus_editor: bool,
 
     build: Option<Build>,
+    build_cache: Arc<Mutex<Cache>>,
     output: Vec<String>,
     diagnostics: Vec<Diagnostic>,
     seen_diagnostics: HashSet<(Option<PathBuf>, usize, usize, String, String)>,
@@ -92,6 +96,9 @@ pub struct App {
     dialog: Option<Dialog>,
     dialog_fresh: bool,
     error: Option<String>,
+    pub updater: Updater,
+    /// The license texts while they are shown.
+    licenses: Option<Vec<&'static str>>,
     was_focused: bool,
     closing: bool,
 }
@@ -107,6 +114,7 @@ impl App {
             active: 0,
             focus_editor: false,
             build: None,
+            build_cache: Arc::default(),
             output: Vec::new(),
             diagnostics: Vec::new(),
             seen_diagnostics: HashSet::new(),
@@ -120,6 +128,8 @@ impl App {
             dialog: None,
             dialog_fresh: false,
             error: None,
+            updater: Updater::default(),
+            licenses: None,
             was_focused: true,
             closing: false,
             settings,
@@ -365,6 +375,82 @@ impl App {
         result
     }
 
+    // --- Updates ---------------------------------------------------------
+
+    /// Called once on start.
+    pub fn look_for_updates(&mut self, ctx: &Context) {
+        if let Ok(exe) = std::env::current_exe() {
+            update::remove_old(&exe);
+        }
+        if self.settings.check_updates {
+            let repaint = ctx.clone();
+            self.updater.check(false, move || repaint.request_repaint());
+        }
+    }
+
+    fn poll_update(&mut self, ctx: &Context) {
+        match self.updater.poll() {
+            Some(UpdateEvent::Available(version)) => {
+                self.set_status(&format!("Version {version} ist verfügbar"), theme::SUCCESS);
+            }
+            Some(UpdateEvent::UpToDate) => {
+                let text = format!("FerroSharp {} ist aktuell", Version::current());
+                self.set_status(&text, theme::SUCCESS);
+            }
+            Some(UpdateEvent::Failed(error)) => self.error = Some(error),
+            Some(UpdateEvent::Installed(exe)) => self.restart(ctx, &exe),
+            None => {}
+        }
+    }
+
+    /// Starts the new version with the same solution and closes this window.
+    fn restart(&mut self, ctx: &Context, exe: &Path) {
+        if !self.save_all() {
+            self.error = Some(
+                "Das Update ist installiert und gilt ab dem nächsten Start. \
+                 Bitte zuerst die Hinweise in den markierten Tabs klären."
+                    .into(),
+            );
+            return;
+        }
+        self.remember_session();
+        let mut command = std::process::Command::new(exe);
+        command.args(self.solution.as_ref().map(|s| &s.path));
+        match command.spawn() {
+            Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Err(e) => {
+                self.error = Some(format!("Die neue Version startet nicht: {e}"));
+            }
+        }
+    }
+
+    fn update_bar(&mut self, ui: &mut Ui) {
+        let Some(release) = &self.updater.available else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let page = release.page.clone();
+        let text = format!("FerroSharp {} ist verfügbar.", release.version);
+        notice(ui, |ui| {
+            if self.updater.installing {
+                ui.label("Update wird geladen …");
+                return;
+            }
+            ui.label(RichText::new(text).color(theme::SUCCESS));
+            // The restart would end a running build.
+            let button = Button::new("Aktualisieren und neu starten");
+            if ui.add_enabled(self.build.is_none(), button).clicked() {
+                self.updater.install(move || ctx.request_repaint());
+            }
+            if ui.button("Was ist neu?").clicked() {
+                update::open_page(&page);
+            }
+            if ui.button("Später").clicked() {
+                self.updater.available = None;
+            }
+        });
+    }
+
     // --- Build -----------------------------------------------------------
 
     fn clear_build_results(&mut self) {
@@ -390,23 +476,19 @@ impl App {
         };
         let target = target.unwrap_or_else(|| solution.path.clone());
         let repaint = ctx.clone();
-        let build = Build::start(solution, &target, &self.configuration, rebuild, move || {
-            repaint.request_repaint();
-        });
+        let build = Build::start(
+            &self.build_cache,
+            solution,
+            &target,
+            &self.configuration,
+            rebuild,
+            move || repaint.request_repaint(),
+        );
         self.clear_build_results();
         self.bottom_open = true;
         self.bottom_tab = BottomTab::Output;
-        match build {
-            Ok(build) => {
-                self.build = Some(build);
-                self.set_status("Build läuft …", theme::WARNING);
-            }
-            Err(error) => {
-                self.output.push(error.clone());
-                self.set_status("Build nicht gestartet", theme::ERROR);
-                self.error = Some(error);
-            }
-        }
+        self.build = Some(build);
+        self.set_status("Build läuft …", theme::WARNING);
     }
 
     fn poll_build(&mut self) {
@@ -435,10 +517,18 @@ impl App {
                         self.output.push(line);
                     }
                 }
-                BuildEvent::Finished { success, duration } => finished = Some((success, duration)),
+                BuildEvent::NotStarted(error) => {
+                    self.output.push(error.clone());
+                    self.error = Some(error);
+                }
+                BuildEvent::Finished {
+                    success,
+                    up_to_date,
+                    duration,
+                } => finished = Some((success, up_to_date, duration)),
             }
         }
-        let Some((success, duration)) = finished else {
+        let Some((success, up_to_date, duration)) = finished else {
             return;
         };
         self.build = None;
@@ -448,6 +538,9 @@ impl App {
         let seconds = duration.as_secs_f32();
         let (text, color) = if cancelled {
             ("Build abgebrochen".to_owned(), theme::WARNING)
+        } else if up_to_date {
+            let text = format!("Alles aktuell, nichts zu bauen ({seconds:.1} s)");
+            (text, theme::SUCCESS)
         } else if success {
             let text = format!("Build erfolgreich ({seconds:.1} s, {warnings} Warnungen)");
             (text, theme::SUCCESS)
@@ -780,6 +873,36 @@ impl App {
         }
     }
 
+    fn show_licenses(&mut self, ctx: &Context) {
+        let Some(lines) = &self.licenses else {
+            return;
+        };
+        let mut close = false;
+        let modal = egui::Modal::new(Id::unique("licenses")).show(ctx, |ui| {
+            let size = ctx.content_rect().size();
+            ui.set_width((size.x - 80.0).min(760.0));
+            ui.heading("Lizenzen");
+            let height = ui.text_style_height(&egui::TextStyle::Monospace);
+            // A fixed height, or the window would grow after it has opened.
+            let list = size.y - 160.0;
+            ScrollArea::both()
+                .auto_shrink(false)
+                .min_scrolled_height(list)
+                .max_height(list)
+                .show_rows(ui, height, lines.len(), |ui, rows| {
+                    for line in &lines[rows] {
+                        let text = RichText::new(*line).monospace();
+                        ui.add(egui::Label::new(text).extend());
+                    }
+                });
+            ui.add_space(8.0);
+            close = ui.button("Schließen").clicked();
+        });
+        if close || modal.should_close() {
+            self.licenses = None;
+        }
+    }
+
     fn handle_action(&mut self, ctx: &Context, action: Action) {
         match action {
             Action::Open(path) => self.open_file(&path, None),
@@ -947,6 +1070,27 @@ impl App {
                 if item(ui, !self.diagnostics.is_empty(), "Nächster Fehler", "F8") {
                     self.step_diagnostic(true);
                 }
+            });
+
+            ui.menu_button("Hilfe", |ui| {
+                ui.set_min_width(240.0);
+                if item(ui, !self.updater.is_busy(), "Nach Updates suchen", "") {
+                    self.set_status("Suche nach Updates …", theme::WEAK_TEXT);
+                    let repaint = ctx.clone();
+                    self.updater.check(true, move || repaint.request_repaint());
+                }
+                let check = &mut self.settings.check_updates;
+                if ui
+                    .checkbox(check, "Beim Start nach Updates suchen")
+                    .changed()
+                {
+                    self.settings.save();
+                }
+                ui.separator();
+                if item(ui, true, "Lizenzen", "") {
+                    self.licenses = Some(crate::licenses::lines());
+                }
+                ui.label(RichText::new(format!("Version {}", Version::current())).weak());
             });
 
             if let Some(solution) = &self.solution {
@@ -1383,6 +1527,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_build();
+        self.poll_update(ctx);
 
         let focused = ctx.input(|i| i.focused);
         if focused != self.was_focused {
@@ -1422,6 +1567,9 @@ impl eframe::App for App {
         }
 
         Panel::top("menu").show(ui, |ui| self.menu(ui));
+        if self.updater.available.is_some() {
+            Panel::top("update").show(ui, |ui| self.update_bar(ui));
+        }
         Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.solution.is_some() {
             if self.bottom_open {
@@ -1451,6 +1599,7 @@ impl eframe::App for App {
 
         self.show_quick_open(&ctx);
         self.show_dialog(&ctx);
+        self.show_licenses(&ctx);
 
         // Edits made in this frame start the autosave timer.
         if self
