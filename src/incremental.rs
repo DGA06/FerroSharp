@@ -7,6 +7,7 @@
 //! not understood, the project is handed to MSBuild, which then decides.
 
 use crate::encoding;
+use crate::i18n::{tr, trf};
 use crate::solution::{Project, Solution, join};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -305,16 +306,16 @@ impl Plan {
     pub fn describe(&self) -> Vec<String> {
         let (stale, total) = (self.stale_count(), self.total());
         if stale == total {
-            return vec![format!("Alle Projekte werden gebaut ({total})")];
+            return vec![trf!("build.all_projects", total = total)];
         }
-        let mut lines = vec![format!("{stale} von {total} Projekten werden gebaut:")];
+        let mut lines = vec![trf!("build.some_projects", stale = stale, total = total)];
         for (key, reason) in &self.stale {
             let node = &self.nodes[key];
             let reason = match (reason, &node.unknown) {
-                (Reason::Changed, _) => "geändert",
-                (Reason::Reference, _) => "nutzt ein geändertes Projekt",
+                (Reason::Changed, _) => tr("reason.changed"),
+                (Reason::Reference, _) => tr("reason.reference_changed"),
                 (Reason::Unknown, Some(reason)) => reason,
-                (Reason::Unknown, None) => "nicht prüfbar",
+                (Reason::Unknown, None) => tr("reason.unknown"),
             };
             lines.push(format!("  {}: {reason}", stem(&node.path)));
         }
@@ -585,7 +586,7 @@ impl<'a> Scan<'a> {
             };
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if metadata.is_symlink() {
-                self.give_up(format!("enthält die Verknüpfung {name}"));
+                self.give_up(trf!("reason.link", name = name));
             }
             if metadata.is_dir() {
                 let output = has_project && (name == "bin" || name == "obj");
@@ -610,10 +611,10 @@ impl<'a> Scan<'a> {
             .and_then(|bytes| encoding::decode(&bytes).ok())
             .map(|(text, _)| text);
         let Some(text) = text else {
-            return self.give_up(format!("{} ist nicht lesbar", path.display()));
+            return self.give_up(trf!("reason.unreadable", path = path.display()));
         };
         let Ok(xml) = roxmltree::Document::parse(&text) else {
-            return self.give_up(format!("{} ist kein gültiges XML", path.display()));
+            return self.give_up(trf!("reason.invalid_xml", path = path.display()));
         };
         for node in xml.descendants().filter(|n| n.is_element()) {
             self.read_element(node, path);
@@ -630,7 +631,7 @@ impl<'a> Scan<'a> {
                     match self.expand(value, file_dir) {
                         // Imports are relative to the file they are in.
                         Expanded::Path(path) if path.contains(['*', '?']) => {
-                            self.give_up(format!("Import mit Platzhalter: {value}"));
+                            self.give_up(trf!("reason.import_wildcard", value = value));
                         }
                         Expanded::Path(path) => {
                             let path = join(file_dir, &path);
@@ -638,16 +639,18 @@ impl<'a> Scan<'a> {
                             self.read_xml(&path);
                         }
                         Expanded::Irrelevant => {}
-                        Expanded::Unknown => self.give_up(format!("unbekannter Import: {value}")),
+                        Expanded::Unknown => {
+                            self.give_up(trf!("reason.unknown_import", value = value))
+                        }
                     }
                 }
                 return;
             }
             "Exec" if !runs_after_build(node) => {
-                self.give_up("führt eigene Befehle aus".into());
+                self.give_up(tr("reason.own_commands").into());
             }
             "PreBuildEvent" if node.text().is_some_and(|t| !t.trim().is_empty()) => {
-                self.give_up("führt eigene Befehle aus".into());
+                self.give_up(tr("reason.own_commands").into());
             }
             _ => {}
         }
@@ -686,7 +689,9 @@ impl<'a> Scan<'a> {
         let path = match self.expand(value, file_dir) {
             Expanded::Path(path) => path,
             Expanded::Irrelevant => return,
-            Expanded::Unknown => return self.give_up(format!("unbekannter Pfad: {value}")),
+            Expanded::Unknown => {
+                return self.give_up(trf!("reason.unknown_path", value = value));
+            }
         };
         // Assembly references without a path come from the framework.
         if kind == "Reference" && !path.contains(['\\', '/']) {

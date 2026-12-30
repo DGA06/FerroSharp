@@ -172,7 +172,7 @@ impl<A: eframe::App> Window<A> {
     }
 
     fn wait_for_autosave(&mut self) {
-        std::thread::sleep(crate::tab::AUTOSAVE_DELAY + Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(650));
         self.settle();
     }
 }
@@ -538,4 +538,163 @@ fn setup_installs_where_the_user_wants() {
 
     // Installed by now, so the window offers to do it again.
     assert!(open().shows("erneut installieren"));
+}
+
+#[test]
+fn settings_apply_at_once() {
+    let project = Project::new("settings", SDK);
+    let mut window = project.open();
+    window.double_click("Program.cs");
+    window.key(CTRL, Key::Comma);
+    assert!(window.shows("Größe der Oberfläche"), "{:?}", window.texts);
+    // The page takes the place of the editor, which keeps its file.
+    assert!(!window.shows("static void Main"));
+
+    window.click("Beim Start nach Updates suchen");
+    assert!(!window.app.settings.check_updates);
+    window.click("Ausgabe beim Start eines Builds zeigen");
+    assert!(!window.app.settings.show_output);
+    window.click("Letzte Solution beim Start öffnen");
+    assert!(!window.app.settings.reopen_last);
+
+    window.click("Wie Windows (Deutsch)");
+    window.click("English");
+    assert!(window.shows("Interface size") && window.shows("Ready"));
+    assert!(window.shows("File") && !window.shows("Größe der Oberfläche"));
+
+    window.click("Reset to defaults");
+    let settings = &window.app.settings;
+    assert!(settings.check_updates && settings.show_output && settings.reopen_last);
+    assert_eq!(settings.sessions.len(), 1);
+    // The default is the language of Windows again.
+    assert!(window.shows("Größe der Oberfläche"));
+
+    // Escape closes an open list first, then the page.
+    window.click("100 %");
+    window.key(Modifiers::NONE, Key::Escape);
+    assert!(window.shows("Größe der Oberfläche"));
+    window.key(Modifiers::NONE, Key::Escape);
+    assert!(!window.shows("Größe der Oberfläche"));
+    assert!(window.shows("static void Main"));
+
+    window.click("Datei");
+    window.click("Einstellungen …");
+    assert!(window.shows("Größe der Oberfläche"));
+    window.click("Lizenzen");
+    assert!(window.shows("MIT License"));
+    window.key(Modifiers::NONE, Key::Escape);
+    assert!(!window.shows("MIT License") && window.shows("Größe der Oberfläche"));
+    // Opening a file leads back to the editor.
+    window.double_click("Program.cs");
+    assert!(window.shows("static void Main"));
+}
+
+#[test]
+fn autosave_follows_the_setting() {
+    let project = Project::new("delay", SDK);
+    let mut window = project.open();
+    window.app.settings.autosave_seconds = 3.0;
+    window.double_click("Program.cs");
+    window.type_text("x");
+    window.wait_for_autosave();
+    assert_eq!(project.read("Program.cs"), PROGRAM);
+    window.app.settings.autosave_seconds = 0.2;
+    window.settle();
+    assert_eq!(project.read("Program.cs"), format!("x{PROGRAM}"));
+}
+
+/// Walks through the interface and looks for texts that are still German.
+#[test]
+fn everything_is_translated() {
+    let project = Project::new("english", SDK);
+    std::fs::write(project.0.join("Gone.cs"), "").unwrap();
+    let mut window = project.open();
+    window.key(CTRL, Key::Comma);
+    window.click("Wie Windows (Deutsch)");
+    window.click("English");
+    window.key(Modifiers::NONE, Key::Escape);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut look = |window: &Window| {
+        for (text, _) in &window.texts {
+            // Contents of files and the license texts are not ours.
+            let words: Vec<&str> = text.split(|c: char| !c.is_alphabetic()).collect();
+            let german = [
+                "Datei",
+                "Ordner",
+                "Fehler",
+                "Abbrechen",
+                "Schließen",
+                "Suchen",
+                "nicht",
+                "und",
+                "der",
+                "die",
+                "das",
+                "Neue",
+                "Zeile",
+                "Strg",
+                "Umschalt",
+                "Bereit",
+                "Lizenzen",
+                "Gespeichert",
+                "Ausgabe",
+                "Hilfe",
+                "Bearbeiten",
+                "Erstellen",
+                "Treffer",
+            ];
+            let own_language = text.contains("Deutsch") || text.contains("Sprache");
+            let found = words.iter().any(|w| german.contains(w))
+                || text.contains(['ä', 'ö', 'ü', 'ß', 'Ä', 'Ö', 'Ü']);
+            assert!(!found || own_language, "{text}");
+            seen.insert(text.clone());
+        }
+    };
+    window.app.updater.available = Some(crate::update::Release::example());
+    window.frame(vec![], false);
+    window.settle();
+    window.double_click("Program.cs");
+    look(&window);
+    for menu in ["File", "Edit", "Build", "Help"] {
+        window.click(menu);
+        look(&window);
+        window.key(Modifiers::NONE, Key::Escape);
+    }
+    for name in ["Program.cs", "App"] {
+        let row = window.find(name).unwrap().center();
+        window.click_at(row, PointerButton::Secondary);
+        look(&window);
+        window.key(Modifiers::NONE, Key::Escape);
+    }
+    for key in [Key::H, Key::G, Key::P, Key::Comma] {
+        window.key(CTRL, key);
+        look(&window);
+        if key != Key::H {
+            window.key(Modifiers::NONE, Key::Escape);
+        }
+    }
+    window.type_text("x");
+    std::fs::write(project.0.join("Program.cs"), "git").unwrap();
+    window.wait_for_autosave();
+    look(&window);
+    window.frame(vec![], true);
+    window.settle();
+    look(&window);
+    window.click("Cancel");
+    window.click("Load the version on disk");
+    window.click("Show output");
+    look(&window);
+    window.click("File");
+    window.click("Close solution");
+    look(&window);
+    for text in [
+        "Undo",
+        "Rebuild",
+        "Go to line",
+        "Settings",
+        "Recent",
+        "Matches: 0",
+    ] {
+        assert!(seen.contains(text), "{text} not in {seen:#?}");
+    }
 }

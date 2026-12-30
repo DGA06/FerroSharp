@@ -1,5 +1,6 @@
 //! Looks for newer releases on GitHub and replaces the program with them.
 
+use crate::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -66,25 +67,25 @@ impl Release {
             browser_download_url: String,
             digest: Option<String>,
         }
-        let answer: Answer = serde_json::from_slice(json)
-            .map_err(|e| format!("Die Antwort von GitHub ist unverständlich: {e}"))?;
+        let answer: Answer =
+            serde_json::from_slice(json).map_err(|e| trf!("update.invalid_response", error = e))?;
         let version = Version::parse(&answer.tag_name)
-            .ok_or_else(|| format!("Unbekannte Versionsnummer: {}", answer.tag_name))?;
+            .ok_or_else(|| trf!("update.unknown_version", version = answer.tag_name))?;
         let asset = answer
             .assets
             .into_iter()
             .find(|a| a.name == ASSET)
-            .ok_or_else(|| format!("Version {version} enthält keine Datei {ASSET}."))?;
+            .ok_or_else(|| trf!("update.file_missing", version = version, file = ASSET))?;
         let sha256 = asset
             .digest
             .as_deref()
             .and_then(|d| d.strip_prefix("sha256:"))
-            .ok_or("Zum Update fehlt die Prüfsumme.")?
+            .ok_or(tr("update.checksum_missing"))?
             .to_lowercase();
         let expected =
             asset.browser_download_url.starts_with(DOWNLOADS) && answer.html_url.starts_with(PAGES);
         if !trusted && !expected {
-            return Err("Das Update verweist auf eine fremde Adresse.".into());
+            return Err(tr("update.untrusted_address").into());
         }
         Ok(Self {
             version,
@@ -111,17 +112,19 @@ impl Release {
             (200, body) => Self::parse(&body, url != LATEST).map(Some),
             // There is no release yet.
             (404, _) => Ok(None),
-            (status, _) => Err(format!("GitHub antwortet mit Status {status}.")),
+            (status, _) => Err(trf!("update.bad_status", status = status)),
         }
     }
 
     fn install(&self, exe: &Path) -> Result<(), String> {
         let bytes = match http::get(&self.download, MAX_SIZE)? {
             (200, bytes) => bytes,
-            (status, _) => return Err(format!("Der Download endete mit Status {status}.")),
+            (status, _) => {
+                return Err(trf!("update.download_failed", status = status));
+            }
         };
         if http::sha256(&bytes)? != self.sha256 {
-            return Err("Die Prüfsumme des Downloads stimmt nicht.".into());
+            return Err(tr("update.checksum_mismatch").into());
         }
         replace_exe(exe, &bytes)
     }
@@ -129,7 +132,7 @@ impl Release {
 
 /// Writes a program file, even if it is running at the moment.
 pub fn replace_exe(exe: &Path, bytes: &[u8]) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("{} kann nicht ersetzt werden: {e}", exe.display());
+    let failed = |e: std::io::Error| trf!("update.cannot_replace", path = exe.display(), error = e);
     let new = exe.with_extension("new.exe");
     std::fs::write(&new, bytes).map_err(failed)?;
     // Windows allows renaming a running program, but not overwriting it.
@@ -275,6 +278,7 @@ pub fn open_page(url: &str) {
 /// company network and adds nothing to the size of the program.
 #[cfg(windows)]
 pub mod http {
+    use crate::i18n::{tr, trf};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Networking::WinHttp::*;
@@ -303,10 +307,10 @@ pub mod http {
         let code = error.raw_os_error().unwrap_or(0);
         Err(match code as u32 {
             ERROR_WINHTTP_NAME_NOT_RESOLVED | ERROR_WINHTTP_CANNOT_CONNECT => {
-                "GitHub ist nicht erreichbar. Besteht eine Internetverbindung?".into()
+                tr("update.offline").into()
             }
-            ERROR_WINHTTP_TIMEOUT => "GitHub antwortet nicht.".into(),
-            _ => format!("Die Verbindung ist fehlgeschlagen (Fehler {code})."),
+            ERROR_WINHTTP_TIMEOUT => tr("update.timeout").into(),
+            _ => trf!("update.connection_failed", code = code),
         })
     }
 
@@ -337,7 +341,7 @@ pub mod http {
     /// Returns the status and the content, following redirects.
     pub fn get(url: &str, limit: usize) -> Result<(u32, Vec<u8>), String> {
         let (secure, host, port, path) =
-            split(url).ok_or_else(|| format!("Ungültige Adresse: {url}"))?;
+            split(url).ok_or_else(|| trf!("update.invalid_address", url = url))?;
         let (agent, host, path) = (wide("FerroSharp"), wide(host), wide(path));
         // SAFETY: handles are checked before use, strings are null terminated,
         // and every buffer is valid for the length passed with it.
@@ -379,7 +383,7 @@ pub mod http {
                 }
                 body.extend_from_slice(&chunk[..read as usize]);
                 if body.len() > limit {
-                    return Err("Die Antwort ist unerwartet groß.".into());
+                    return Err(tr("update.response_too_large").into());
                 }
             }
         }
@@ -400,8 +404,9 @@ pub mod http {
             )
         };
         if status != 0 {
-            return Err(format!(
-                "Die Prüfsumme ist nicht berechenbar ({status:#x})."
+            return Err(trf!(
+                "update.checksum_failed",
+                status = format!("{status:#x}")
             ));
         }
         Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
@@ -410,12 +415,13 @@ pub mod http {
 
 #[cfg(not(windows))]
 pub mod http {
+    use crate::i18n::tr;
     pub fn get(_url: &str, _limit: usize) -> Result<(u32, Vec<u8>), String> {
-        Err("Updates gibt es nur unter Windows.".into())
+        Err(tr("update.windows_only").into())
     }
 
     pub fn sha256(_bytes: &[u8]) -> Result<String, String> {
-        Err("Updates gibt es nur unter Windows.".into())
+        Err(tr("update.windows_only").into())
     }
 }
 

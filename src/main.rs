@@ -5,11 +5,13 @@ mod build;
 mod document;
 mod editor;
 mod encoding;
+mod i18n;
 mod incremental;
 #[cfg(windows)]
 mod install;
 mod lexer;
 mod licenses;
+mod preferences;
 mod settings;
 #[cfg(windows)]
 mod setup;
@@ -25,6 +27,7 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    i18n::set_language(settings::Settings::load().language.language());
     #[cfg(windows)]
     {
         if let Some(code) = install::handle(&arguments) {

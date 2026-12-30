@@ -4,12 +4,11 @@
 use crate::document::Document;
 use crate::editor::View;
 use crate::encoding;
+use crate::i18n::tr;
 use crate::lexer::Language;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Autosave waits for a pause in typing.
-pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
 const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
 
 /// Identifies a version of a file on disk.
@@ -53,7 +52,7 @@ impl Tab {
         let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let stamp = Stamp::of(path);
         if stamp.is_some_and(|s| s.len > MAX_FILE_SIZE) {
-            return Err(error(&"Die Datei ist zu groß zum Bearbeiten."));
+            return Err(error(&tr("file.too_large")));
         }
         let bytes = std::fs::read(path).map_err(|e| error(&e))?;
         let (text, encoding) = encoding::decode(&bytes).map_err(|e| error(&e))?;
@@ -76,15 +75,16 @@ impl Tab {
             .unwrap_or_default()
     }
 
-    /// Autosave step. Returns how long to wait until the next one is due.
-    pub fn autosave(&mut self, now: Instant) -> Option<Duration> {
+    /// Autosave step, writes after `delay` without edits. Returns how long to
+    /// wait until the next one is due.
+    pub fn autosave(&mut self, now: Instant, delay: Duration) -> Option<Duration> {
         if self.document.version() != self.seen_version {
             self.seen_version = self.document.version();
             self.changed_at = Some(now);
         }
         let elapsed = now.saturating_duration_since(self.changed_at?);
-        if elapsed < AUTOSAVE_DELAY {
-            return Some(AUTOSAVE_DELAY - elapsed);
+        if elapsed < delay {
+            return Some(delay - elapsed);
         }
         // A failed attempt is repeated after the next change, not in a loop.
         self.save();
@@ -156,6 +156,8 @@ impl Tab {
 mod tests {
     use super::*;
 
+    const DELAY: Duration = Duration::from_millis(600);
+
     fn temp(name: &str, content: &[u8]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ferrosharp-tab-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -169,14 +171,14 @@ mod tests {
         let path = temp("pause.cs", b"\xEF\xBB\xBFa\r\n");
         let mut tab = Tab::open(&path).unwrap();
         let start = Instant::now();
-        assert_eq!(tab.autosave(start), None);
+        assert_eq!(tab.autosave(start, DELAY), None);
         tab.document.type_text("x");
-        assert_eq!(tab.autosave(start), Some(AUTOSAVE_DELAY));
-        let later = start + AUTOSAVE_DELAY / 2;
+        assert_eq!(tab.autosave(start, DELAY), Some(DELAY));
+        let later = start + DELAY / 2;
         tab.document.type_text("y");
-        assert_eq!(tab.autosave(later), Some(AUTOSAVE_DELAY));
+        assert_eq!(tab.autosave(later, DELAY), Some(DELAY));
         assert_eq!(std::fs::read(&path).unwrap(), b"\xEF\xBB\xBFa\r\n");
-        assert_eq!(tab.autosave(later + AUTOSAVE_DELAY), None);
+        assert_eq!(tab.autosave(later + DELAY, DELAY), None);
         assert_eq!(std::fs::read(&path).unwrap(), b"\xEF\xBB\xBFxya\r\n");
         assert!(!tab.document.is_dirty());
     }

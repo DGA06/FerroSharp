@@ -1,5 +1,6 @@
 //! Runs builds in the background and turns MSBuild output into an error list.
 
+use crate::i18n::{Language, tr, trf};
 use crate::incremental::{Cache, Plan};
 use crate::solution::Solution;
 use std::io::{BufRead, BufReader, Read};
@@ -122,6 +123,8 @@ struct Request {
     target: PathBuf,
     configuration: String,
     rebuild: bool,
+    /// Language of the messages, if the user wants a certain one.
+    language: Option<Language>,
 }
 
 pub struct Build {
@@ -152,6 +155,7 @@ impl Build {
         target: &Path,
         configuration: &str,
         rebuild: bool,
+        language: Option<Language>,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let request = Request {
@@ -159,6 +163,7 @@ impl Build {
             target: target.to_owned(),
             configuration: configuration.to_owned(),
             rebuild,
+            language,
         };
         let (sender, events) = channel();
         let started = Instant::now();
@@ -227,10 +232,7 @@ fn run(
         request.rebuild,
     );
     if plan.stale_count() == 0 && plan.total() > 0 {
-        print(format!(
-            "Keine Änderungen seit dem letzten Build ({} Projekte geprüft)",
-            plan.total()
-        ));
+        print(trf!("build.no_changes", count = plan.total()));
         return Ok(Outcome::UpToDate);
     }
     plan.describe().into_iter().for_each(&print);
@@ -258,7 +260,7 @@ fn run(
         }
         let child = command
             .spawn()
-            .map_err(|e| format!("Der Build konnte nicht gestartet werden ({name}): {e}"))?;
+            .map_err(|e| trf!("build.not_started", name = name, error = e))?;
         *job = Some(Job::new(&child));
         child
     };
@@ -300,7 +302,7 @@ impl TemporaryFile {
         let name = format!("ferrosharp-{}-{number}.slnf", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, filter)
-            .map_err(|e| format!("{} kann nicht geschrieben werden: {e}", path.display()))?;
+            .map_err(|e| trf!("error.cannot_write", path = path.display(), error = e))?;
         Ok(Self(path))
     }
 }
@@ -370,10 +372,7 @@ fn build_command(request: &Request, target: &Path, restore: bool) -> Result<Comm
         });
     let mut command;
     if legacy {
-        let msbuild = find_msbuild().ok_or(
-            "Das Projekt nutzt das klassische Projektformat und braucht MSBuild. \
-             Bitte die \"Build Tools für Visual Studio\" installieren.",
-        )?;
+        let msbuild = find_msbuild().ok_or(tr("build.msbuild_missing"))?;
         command = Command::new(msbuild);
         command
             .arg(target)
@@ -399,6 +398,23 @@ fn build_command(request: &Request, target: &Path, restore: bool) -> Result<Comm
         }
         if request.rebuild {
             command.arg("-t:Rebuild");
+        }
+    }
+    if let Some(language) = request.language {
+        command
+            .env("DOTNET_CLI_UI_LANGUAGE", language.code())
+            // The property for the compiler.
+            .env("PreferredUILang", language.culture());
+        // MSBuild without the SDK wants a number.
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Globalization::LocaleNameToLCID;
+            let culture = crate::update::http::wide(language.culture());
+            // SAFETY: the name is null terminated.
+            let id = unsafe { LocaleNameToLCID(culture.as_ptr(), 0) };
+            if id != 0 {
+                command.env("VSLANG", id.to_string());
+            }
         }
     }
     Ok(command)
@@ -613,6 +629,7 @@ mod tests {
             target,
             configuration,
             false,
+            None,
             || {},
         ))
     }
@@ -640,6 +657,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A fixed language reaches the compiler, whatever Windows uses.
+    fn check_languages(project: &Path) {
+        std::fs::write(project.with_file_name("Program.cs"), BAD).unwrap();
+        let solution = Solution::open(project).unwrap();
+        let message = |language| {
+            let cache = SharedCache::default();
+            let build = Build::start(
+                &cache,
+                &solution,
+                project,
+                "Debug",
+                false,
+                Some(language),
+                || {},
+            );
+            let result = wait(&build);
+            let error = result.diagnostics.iter().find(|d| d.code == "CS0029");
+            error
+                .unwrap_or_else(|| panic!("{result:#?}"))
+                .message
+                .clone()
+        };
+        let english = message(Language::from_code("en").unwrap());
+        assert!(english.contains("Cannot implicitly convert"), "{english}");
+        // Without the language pack the compiler stays with English.
+        println!("Deutsch: {}", message(Language::from_code("de").unwrap()));
     }
 
     /// Runs a real build and returns success, output and messages.
@@ -675,6 +720,7 @@ mod tests {
         assert_eq!(error.file.as_deref(), Some(source.as_path()));
         assert_eq!((error.line, error.column), (3, 34));
         assert!(!error.message.contains('\u{fffd}'), "{}", error.message);
+        check_languages(project);
         std::fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 
@@ -724,7 +770,7 @@ mod tests {
         );
         let solution = Solution::open(&project).unwrap();
         let cache = SharedCache::default();
-        let build = Build::start(&cache, &solution, &project, "Debug", false, || {});
+        let build = Build::start(&cache, &solution, &project, "Debug", false, None, || {});
         std::thread::sleep(Duration::from_secs(4));
         build.cancel();
         let cancelled = Instant::now();

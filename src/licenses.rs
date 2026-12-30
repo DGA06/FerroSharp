@@ -1,7 +1,7 @@
 //! The licenses of this program and of everything it contains.
 
 const OWN: &str = include_str!("../LICENSE");
-/// Written by `licenses.ps1`.
+/// Written by `scripts/licenses.ps1`.
 const OTHERS: &str = include_str!("../THIRD-PARTY-LICENSES.txt");
 
 pub fn lines() -> Vec<&'static str> {
@@ -40,6 +40,6 @@ mod tests {
             .filter(|package| package != "Rust-Standardbibliothek")
             .collect();
         assert!(!used.is_empty());
-        assert_eq!(used, listed, "Bitte licenses.ps1 ausführen");
+        assert_eq!(used, listed, "Bitte scripts/licenses.ps1 ausführen");
     }
 }

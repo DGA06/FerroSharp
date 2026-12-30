@@ -1,5 +1,6 @@
 //! The window of the setup, where the user chooses the folder.
 
+use crate::i18n::{tr, trf};
 use crate::install::{NAME, Places, chosen_folder};
 use crate::theme;
 use crate::update::Version;
@@ -36,14 +37,19 @@ impl Setup {
     }
 
     fn install(&self) -> Result<(), String> {
-        let program = std::fs::read(&self.program)
-            .map_err(|e| format!("{} kann nicht gelesen werden: {e}", self.program.display()))?;
+        let program = std::fs::read(&self.program).map_err(|e| {
+            trf!(
+                "error.cannot_read",
+                path = self.program.display(),
+                error = e
+            )
+        })?;
         let dir = Path::new(self.dir.trim());
         let places = self.places.install(&program, dir, self.desktop)?;
         if self.start {
             Command::new(places.exe())
                 .spawn()
-                .map_err(|e| format!("FerroSharp ist installiert, startet aber nicht: {e}"))?;
+                .map_err(|e| trf!("setup.does_not_start", error = e))?;
         }
         Ok(())
     }
@@ -56,7 +62,7 @@ impl Setup {
         if let Some(start) = start {
             dialog = dialog.set_directory(start);
         }
-        if let Some(folder) = dialog.set_title("Ordner für FerroSharp").pick_folder() {
+        if let Some(folder) = dialog.set_title(tr("setup.choose_folder")).pick_folder() {
             self.dir = chosen_folder(&folder).display().to_string();
         }
     }
@@ -65,17 +71,17 @@ impl Setup {
         let new = Version::current();
         let title = match &self.old {
             Some(old) if *old != new.to_string() => {
-                format!("{NAME} {old} durch Version {new} ersetzen")
+                trf!("setup.title_replace", program = NAME, old = old, new = new)
             }
-            Some(_) => format!("{NAME} {new} erneut installieren"),
-            None => format!("{NAME} {new} installieren"),
+            Some(_) => trf!("setup.title_again", program = NAME, new = new),
+            None => trf!("setup.title_install", program = NAME, new = new),
         };
         ui.label(RichText::new(title).size(20.0).color(theme::ACCENT));
         ui.add_space(14.0);
-        ui.label("Ordner");
+        ui.label(tr("setup.folder"));
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Ändern …").clicked() {
+                if ui.button(tr("setup.change_folder")).clicked() {
                     self.choose_folder(frame);
                 }
                 let field = TextEdit::singleline(&mut self.dir);
@@ -83,15 +89,12 @@ impl Setup {
             });
         });
         ui.add_space(8.0);
-        ui.checkbox(&mut self.desktop, "Verknüpfung auf dem Desktop anlegen");
+        ui.checkbox(&mut self.desktop, tr("setup.desktop_shortcut"));
         ui.add_space(8.0);
         let hint = if self.old.is_some() && !self.places.is_in(Path::new(self.dir.trim())) {
-            format!(
-                "Die bisherige Installation in {} wird entfernt.",
-                self.places.dir().display()
-            )
+            trf!("setup.moves_hint", path = self.places.dir().display())
         } else {
-            "Im Startmenü erscheint FerroSharp immer. Administratorrechte sind nicht nötig.".into()
+            tr("setup.start_menu_hint").into()
         };
         ui.label(RichText::new(hint).color(theme::WEAK_TEXT));
         if let Some(error) = &self.error {
@@ -113,8 +116,8 @@ impl eframe::App for Setup {
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    cancel = ui.button("Abbrechen").clicked();
-                    let text = RichText::new("Installieren").color(theme::SUCCESS);
+                    cancel = ui.button(tr("common.cancel")).clicked();
+                    let text = RichText::new(tr("setup.install")).color(theme::SUCCESS);
                     install = ui.add(Button::new(text)).clicked();
                 });
             });
@@ -136,7 +139,7 @@ impl eframe::App for Setup {
 pub fn run(setup: Setup) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("FerroSharp installieren")
+            .with_title(tr("setup.window_title"))
             .with_inner_size([580.0, 290.0])
             .with_resizable(false)
             .with_maximize_button(false)
@@ -152,5 +155,5 @@ pub fn run(setup: Setup) -> Result<(), String> {
             Ok(Box::new(setup))
         }),
     )
-    .map_err(|e| format!("Das Fenster lässt sich nicht öffnen: {e}"))
+    .map_err(|e| trf!("setup.window_failed", error = e))
 }

@@ -2,7 +2,8 @@
 # der EXE stecken, mit ihren Lizenztexten. Noetig nach jeder Aenderung an den
 # Abhaengigkeiten, ein Test erinnert daran.
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot
+$root = Split-Path $PSScriptRoot
+Set-Location $root
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 # Andere Lizenzen muss sich erst ein Mensch ansehen.
@@ -81,6 +82,6 @@ $out = @(
 foreach ($entry in $texts.Values) {
     $out += '', $line, ("Gilt für: " + ($entry.Names -join ', ')), $line, '', $entry.Text
 }
-$file = Join-Path $PSScriptRoot 'THIRD-PARTY-LICENSES.txt'
+$file = Join-Path $root 'THIRD-PARTY-LICENSES.txt'
 [IO.File]::WriteAllText($file, ($out -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
 "$($packages.Count) Bibliotheken, $($texts.Count) Lizenztexte, $((Get-Item $file).Length) Bytes"

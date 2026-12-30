@@ -2,16 +2,17 @@
 # Sie braucht keine Visual-C++-Laufzeit und enthaelt keine Pfade des Rechners,
 # auf dem sie gebaut wurde.
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot
+$root = Split-Path $PSScriptRoot
+Set-Location $root
 
 # Die EXE enthaelt die Lizenztexte aller Bibliotheken.
-& .\licenses.ps1
+& "$PSScriptRoot\licenses.ps1"
 
 $home1 = $env:USERPROFILE
 $home2 = $home1.Replace('\', '/')
 $flags = @(
     '-Ctarget-feature=+crt-static',
-    "--remap-path-prefix=$PSScriptRoot=ferrosharp",
+    "--remap-path-prefix=$root=ferrosharp",
     "--remap-path-prefix=$home1=home",
     "--remap-path-prefix=$home2=home"
 )

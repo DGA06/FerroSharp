@@ -2,8 +2,10 @@
 
 use crate::build::{Build, BuildEvent, Diagnostic, Severity, parse_diagnostic};
 use crate::editor::{self, Decorations, Mark};
+use crate::i18n::{self, Choice, shortcut, tr, trf};
 use crate::incremental::Cache;
-use crate::settings::{Session, Settings};
+use crate::preferences;
+use crate::settings::{FONT_SIZES, Session, Settings};
 use crate::solution::{self, Solution};
 use crate::tab::{Problem, Tab};
 use crate::theme;
@@ -97,6 +99,8 @@ pub struct App {
     dialog_fresh: bool,
     error: Option<String>,
     pub updater: Updater,
+    /// The settings page takes the place of the editor.
+    preferences_open: bool,
     /// The license texts while they are shown.
     licenses: Option<Vec<&'static str>>,
     was_focused: bool,
@@ -106,6 +110,7 @@ pub struct App {
 impl App {
     pub fn new(path: Option<PathBuf>) -> Self {
         let settings = Settings::load();
+        i18n::set_language(settings.language.language());
         let mut app = Self {
             solution: None,
             configuration: "Debug".into(),
@@ -121,7 +126,7 @@ impl App {
             current_diagnostic: None,
             bottom_open: false,
             bottom_tab: BottomTab::Errors,
-            status: "Bereit".into(),
+            status: tr("status.ready").into(),
             status_color: theme::WEAK_TEXT,
             search: Search::default(),
             quick_open: None,
@@ -129,13 +134,16 @@ impl App {
             dialog_fresh: false,
             error: None,
             updater: Updater::default(),
+            preferences_open: false,
             licenses: None,
             was_focused: true,
             closing: false,
             settings,
         };
         let last = app.settings.sessions.first().map(|s| s.solution.clone());
-        if let Some(path) = path.or(last.filter(|_| app.settings.reopen)) {
+        if let Some(path) =
+            path.or(last.filter(|_| app.settings.reopen && app.settings.reopen_last))
+        {
             app.open_solution(&path);
         }
         app
@@ -170,18 +178,15 @@ impl App {
             self.focus_editor = true;
         }
         self.settings.reopen = true;
+        self.preferences_open = false;
         self.remember_session();
-        self.set_status("Bereit", theme::WEAK_TEXT);
+        self.set_status(tr("status.ready"), theme::WEAK_TEXT);
     }
 
     /// Returns false if unsaved files prevent closing.
     fn close_solution(&mut self) -> bool {
         if !self.save_all() {
-            self.error = Some(
-                "Einige Dateien konnten nicht gespeichert werden. \
-                 Bitte zuerst die Hinweise in den markierten Tabs klären."
-                    .into(),
-            );
+            self.error = Some(tr("file.some_not_saved").into());
             return false;
         }
         self.remember_session();
@@ -213,9 +218,9 @@ impl App {
 
     fn pick_solution(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Solution oder Projekt öffnen")
+            .set_title(tr("dialog.open_solution"))
             .add_filter(
-                "Solutions und Projekte",
+                tr("dialog.solution_files"),
                 &["sln", "slnx", "slnf", "csproj", "vbproj", "fsproj"],
             );
         if let Some(solution) = &self.solution {
@@ -242,6 +247,7 @@ impl App {
         };
         self.active = index;
         self.focus_editor = true;
+        self.preferences_open = false;
         if let Some((line, column)) = position {
             let tab = &mut self.tabs[index];
             let offset = tab.document.offset(line, column);
@@ -306,7 +312,7 @@ impl App {
             path.as_mut_os_string().push(".cs");
         }
         if path.exists() {
-            return Err(format!("{} gibt es schon.", path.display()));
+            return Err(trf!("error.already_exists", path = path.display()));
         }
         let project = self.solution.as_ref().and_then(|s| s.project_of(&path));
         let failed = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -342,11 +348,11 @@ impl App {
         }
         // Renaming that only changes upper/lower case finds the file itself.
         if to.exists() && !same_path(&to, from) {
-            return Err(format!("{} gibt es schon.", to.display()));
+            return Err(trf!("error.already_exists", path = to.display()));
         }
         let affected = |tab: &&mut Tab| tab.path.starts_with(from);
         if !self.tabs.iter_mut().filter(affected).all(|tab| tab.save()) {
-            return Err("Die Datei hat Änderungen, die nicht gespeichert werden konnten.".into());
+            return Err(tr("dialog.rename_unsaved").into());
         }
         std::fs::rename(from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
         for tab in self.tabs.iter_mut().filter(affected) {
@@ -361,7 +367,7 @@ impl App {
 
     fn delete(&mut self, path: &Path) -> Result<(), String> {
         trash::delete(path)
-            .map_err(|e| format!("{} kann nicht gelöscht werden: {e}", path.display()))?;
+            .map_err(|e| trf!("error.cannot_delete", path = path.display(), error = e))?;
         while let Some(index) = self.tabs.iter().position(|t| t.path.starts_with(path)) {
             self.remove_tab(index);
         }
@@ -388,13 +394,20 @@ impl App {
         }
     }
 
+    fn check_updates(&mut self, ctx: &Context) {
+        let text = tr("update.checking");
+        self.set_status(text, theme::WEAK_TEXT);
+        let repaint = ctx.clone();
+        self.updater.check(true, move || repaint.request_repaint());
+    }
+
     fn poll_update(&mut self, ctx: &Context) {
         match self.updater.poll() {
             Some(UpdateEvent::Available(version)) => {
-                self.set_status(&format!("Version {version} ist verfügbar"), theme::SUCCESS);
+                self.set_status(&trf!("update.available", version = version), theme::SUCCESS);
             }
             Some(UpdateEvent::UpToDate) => {
-                let text = format!("FerroSharp {} ist aktuell", Version::current());
+                let text = trf!("update.up_to_date", version = Version::current());
                 self.set_status(&text, theme::SUCCESS);
             }
             Some(UpdateEvent::Failed(error)) => self.error = Some(error),
@@ -406,11 +419,7 @@ impl App {
     /// Starts the new version with the same solution and closes this window.
     fn restart(&mut self, ctx: &Context, exe: &Path) {
         if !self.save_all() {
-            self.error = Some(
-                "Das Update ist installiert und gilt ab dem nächsten Start. \
-                 Bitte zuerst die Hinweise in den markierten Tabs klären."
-                    .into(),
-            );
+            self.error = Some(tr("update.restart_blocked").into());
             return;
         }
         self.remember_session();
@@ -419,7 +428,7 @@ impl App {
         match command.spawn() {
             Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
             Err(e) => {
-                self.error = Some(format!("Die neue Version startet nicht: {e}"));
+                self.error = Some(trf!("update.does_not_start", error = e));
             }
         }
     }
@@ -430,22 +439,22 @@ impl App {
         };
         let ctx = ui.ctx().clone();
         let page = release.page.clone();
-        let text = format!("FerroSharp {} ist verfügbar.", release.version);
+        let text = trf!("update.offer", version = release.version);
         notice(ui, |ui| {
             if self.updater.installing {
-                ui.label("Update wird geladen …");
+                ui.label(tr("update.downloading"));
                 return;
             }
             ui.label(RichText::new(text).color(theme::SUCCESS));
             // The restart would end a running build.
-            let button = Button::new("Aktualisieren und neu starten");
+            let button = Button::new(tr("update.install"));
             if ui.add_enabled(self.build.is_none(), button).clicked() {
                 self.updater.install(move || ctx.request_repaint());
             }
-            if ui.button("Was ist neu?").clicked() {
+            if ui.button(tr("update.whats_new")).clicked() {
                 update::open_page(&page);
             }
-            if ui.button("Später").clicked() {
+            if ui.button(tr("update.later")).clicked() {
                 self.updater.available = None;
             }
         });
@@ -465,10 +474,7 @@ impl App {
             return;
         }
         if !self.save_all() {
-            self.error = Some(
-                "Der Build wurde nicht gestartet, weil Dateien nicht gespeichert werden konnten."
-                    .into(),
-            );
+            self.error = Some(tr("build.unsaved_files").into());
             return;
         }
         let Some(solution) = &self.solution else {
@@ -482,13 +488,17 @@ impl App {
             &target,
             &self.configuration,
             rebuild,
+            match self.settings.language {
+                Choice::Automatic => None,
+                Choice::Fixed(language) => Some(language),
+            },
             move || repaint.request_repaint(),
         );
         self.clear_build_results();
-        self.bottom_open = true;
+        self.bottom_open |= self.settings.show_output;
         self.bottom_tab = BottomTab::Output;
         self.build = Some(build);
-        self.set_status("Build läuft …", theme::WARNING);
+        self.set_status(tr("build.running"), theme::WARNING);
     }
 
     fn poll_build(&mut self) {
@@ -537,20 +547,29 @@ impl App {
         let (errors, warnings) = self.count_diagnostics();
         let seconds = duration.as_secs_f32();
         let (text, color) = if cancelled {
-            ("Build abgebrochen".to_owned(), theme::WARNING)
+            (tr("build.cancelled").to_owned(), theme::WARNING)
         } else if up_to_date {
-            let text = format!("Alles aktuell, nichts zu bauen ({seconds:.1} s)");
+            let text = trf!("build.up_to_date", seconds = format!("{seconds:.1}"));
             (text, theme::SUCCESS)
         } else if success {
-            let text = format!("Build erfolgreich ({seconds:.1} s, {warnings} Warnungen)");
+            let text = trf!(
+                "build.succeeded",
+                seconds = format!("{seconds:.1}"),
+                warnings = warnings
+            );
             (text, theme::SUCCESS)
         } else {
-            let text = format!("Build fehlgeschlagen ({seconds:.1} s, {errors} Fehler)");
+            let text = trf!(
+                "build.failed",
+                seconds = format!("{seconds:.1}"),
+                errors = errors
+            );
             (text, theme::ERROR)
         };
         self.output.push(text.clone());
         self.set_status(&text, color);
         if errors > 0 {
+            self.bottom_open = true;
             self.bottom_tab = BottomTab::Errors;
         }
         // Builds may generate or format files.
@@ -589,6 +608,40 @@ impl App {
     fn set_status(&mut self, text: &str, color: egui::Color32) {
         self.status = text.to_owned();
         self.status_color = color;
+    }
+
+    // --- Settings --------------------------------------------------------
+
+    fn close_preferences(&mut self) {
+        self.preferences_open = false;
+        self.focus_editor = true;
+    }
+
+    fn show_preferences(&mut self, ui: &mut Ui) {
+        let before = self.settings.clone();
+        let checking = self.updater.is_busy();
+        match preferences::show(ui, &mut self.settings, checking) {
+            Some(preferences::Request::Close) => self.close_preferences(),
+            Some(preferences::Request::CheckUpdates) => self.check_updates(ui.ctx()),
+            Some(preferences::Request::Licenses) => {
+                self.licenses = Some(crate::licenses::lines());
+            }
+            None => {}
+        }
+        if self.settings == before {
+            return;
+        }
+        self.settings.save();
+        if self.settings.language != before.language {
+            i18n::set_language(self.settings.language.language());
+            // The last message is still in the old language.
+            if self.build.is_some() {
+                self.set_status(tr("build.running"), theme::WARNING);
+            } else {
+                self.set_status(tr("status.ready"), theme::WEAK_TEXT);
+            }
+            ui.ctx().request_repaint();
+        }
     }
 
     // --- Search ----------------------------------------------------------
@@ -663,7 +716,7 @@ impl App {
             let count = self.search.matches.len();
             tab.document
                 .replace_ranges(&self.search.matches, &self.search.replacement);
-            self.set_status(&format!("{count} Stellen ersetzt"), theme::WEAK_TEXT);
+            self.set_status(&trf!("search.replaced", count = count), theme::WEAK_TEXT);
         }
     }
 
@@ -725,14 +778,14 @@ impl App {
             .map(|s| s.dir().to_owned())
             .unwrap_or_default();
 
-        let window = egui::Window::new("Datei öffnen")
+        let window = egui::Window::new(tr("quick_open.title"))
             .title_bar(false)
             .resizable(false)
             .anchor(Align2::CENTER_TOP, vec2(0.0, 60.0))
             .fixed_size(vec2(620.0, 0.0))
             .show(ctx, |ui| {
                 let edit = egui::TextEdit::singleline(&mut quick.query)
-                    .hint_text("Dateiname …")
+                    .hint_text(tr("quick_open.file_name"))
                     .desired_width(f32::INFINITY);
                 let response = ui.add(edit);
                 response.request_focus();
@@ -754,9 +807,9 @@ impl App {
                 }
                 if results.is_empty() {
                     let text = if quick.pending.is_some() {
-                        "Dateien werden gelesen …"
+                        tr("quick_open.reading")
                     } else {
-                        "Keine Treffer"
+                        tr("quick_open.no_matches")
                     };
                     ui.label(RichText::new(text).color(theme::WEAK_TEXT));
                 }
@@ -789,38 +842,38 @@ impl App {
             let accept = match &mut dialog {
                 Dialog::New { item, dir, name } => {
                     let title = match item {
-                        NewItem::Class => "Neue Klasse",
-                        NewItem::File => "Neue Datei",
-                        NewItem::Folder => "Neuer Ordner",
+                        NewItem::Class => tr("dialog.new_class"),
+                        NewItem::File => tr("dialog.new_file"),
+                        NewItem::Folder => tr("dialog.new_folder"),
                     };
                     ui.heading(title);
                     ui.label(RichText::new(dir.display().to_string()).color(theme::WEAK_TEXT));
                     text_field(ui, name, fresh);
-                    "Anlegen"
+                    tr("dialog.create")
                 }
                 Dialog::Rename { path, name } => {
-                    ui.heading("Umbenennen");
+                    ui.heading(tr("dialog.rename"));
                     ui.label(RichText::new(path.display().to_string()).color(theme::WEAK_TEXT));
                     text_field(ui, name, fresh);
-                    "Umbenennen"
+                    tr("dialog.rename")
                 }
                 Dialog::Delete(path) => {
-                    ui.heading("In den Papierkorb verschieben?");
+                    ui.heading(tr("dialog.move_to_recycle_bin"));
                     ui.label(path.display().to_string());
-                    "Löschen"
+                    tr("dialog.delete")
                 }
                 Dialog::GoTo(text) => {
-                    ui.heading("Gehe zu Zeile");
+                    ui.heading(tr("dialog.go_to_line"));
                     text_field(ui, text, fresh);
-                    "Los"
+                    tr("dialog.go")
                 }
                 Dialog::CloseUnsaved => {
-                    ui.heading("Nicht alles ist gespeichert");
-                    ui.label("Diese Dateien konnten nicht gespeichert werden:");
+                    ui.heading(tr("dialog.unsaved_title"));
+                    ui.label(tr("dialog.unsaved_files"));
                     for tab in self.tabs.iter().filter(|t| t.document.is_dirty()) {
                         ui.label(RichText::new(tab.path.display().to_string()).color(theme::ERROR));
                     }
-                    "Änderungen verwerfen"
+                    tr("common.discard_changes")
                 }
             };
             ui.add_space(8.0);
@@ -828,7 +881,7 @@ impl App {
                 if ui.button(accept).clicked() {
                     result = DialogResult::Accept;
                 }
-                if ui.button("Abbrechen").clicked() {
+                if ui.button(tr("common.cancel")).clicked() {
                     result = DialogResult::Cancel;
                 }
             });
@@ -881,7 +934,7 @@ impl App {
         let modal = egui::Modal::new(Id::unique("licenses")).show(ctx, |ui| {
             let size = ctx.content_rect().size();
             ui.set_width((size.x - 80.0).min(760.0));
-            ui.heading("Lizenzen");
+            ui.heading(tr("common.licenses"));
             let height = ui.text_style_height(&egui::TextStyle::Monospace);
             // A fixed height, or the window would grow after it has opened.
             let list = size.y - 160.0;
@@ -896,7 +949,7 @@ impl App {
                     }
                 });
             ui.add_space(8.0);
-            close = ui.button("Schließen").clicked();
+            close = ui.button(tr("common.close")).clicked();
         });
         if close || modal.should_close() {
             self.licenses = None;
@@ -928,7 +981,7 @@ impl App {
     // --- Keyboard --------------------------------------------------------
 
     fn shortcuts(&mut self, ctx: &Context) {
-        if self.dialog.is_some() || self.quick_open.is_some() {
+        if self.dialog.is_some() || self.quick_open.is_some() || self.licenses.is_some() {
             return;
         }
         let pressed = |ctrl: bool, shift: bool, key: Key| take_key(ctx, ctrl, shift, key);
@@ -949,11 +1002,22 @@ impl App {
         if pressed(true, false, Key::S) {
             self.save_all();
         }
+        if pressed(true, false, Key::Comma) {
+            self.preferences_open = true;
+        }
         if pressed(false, false, Key::F8) {
             self.step_diagnostic(true);
         }
         if pressed(false, true, Key::F8) {
             self.step_diagnostic(false);
+        }
+        if self.preferences_open {
+            // Escape closes an open list first.
+            let escape = !egui::Popup::is_any_open(ctx) && pressed(false, false, Key::Escape);
+            if escape || pressed(true, false, Key::W) || pressed(true, false, Key::F4) {
+                self.close_preferences();
+            }
+            return;
         }
         if self.tabs.is_empty() {
             return;
@@ -996,98 +1060,104 @@ impl App {
     fn menu(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let has_solution = self.solution.is_some();
-        let has_tab = !self.tabs.is_empty();
+        let has_tab = !self.tabs.is_empty() && !self.preferences_open;
         let item = |ui: &mut Ui, enabled: bool, label: &str, keys: &str| {
-            ui.add_enabled(enabled, Button::new(label).shortcut_text(keys))
+            ui.add_enabled(enabled, Button::new(label).shortcut_text(shortcut(keys)))
                 .clicked()
         };
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("Datei", |ui| {
+            ui.menu_button(tr("menu.file"), |ui| {
                 ui.set_min_width(240.0);
-                if item(ui, true, "Solution/Projekt öffnen …", "Strg+Umschalt+O") {
+                if item(ui, true, tr("menu.open_solution"), "Ctrl+Shift+O") {
                     self.pick_solution();
                 }
-                if item(ui, has_solution, "Datei suchen …", "Strg+P") {
+                if item(ui, has_solution, tr("menu.find_file"), "Ctrl+P") {
                     self.open_quick_open(&ctx);
                 }
-                if item(ui, has_tab, "Alles speichern", "Strg+S") {
+                if item(ui, has_tab, tr("menu.save_all"), "Ctrl+S") {
                     self.save_all();
                 }
-                if item(ui, has_tab, "Tab schließen", "Strg+W") {
+                if item(ui, has_tab, tr("common.close_tab"), "Ctrl+W") {
                     self.close_tab(self.active);
                 }
-                if item(ui, has_solution, "Solution schließen", "") && self.close_solution() {
+                if item(ui, has_solution, tr("menu.close_solution"), "") && self.close_solution() {
                     self.settings.reopen = false;
                     self.settings.save();
                 }
                 ui.separator();
-                if item(ui, true, "Beenden", "Alt+F4") {
+                let label = tr("menu.settings");
+                if item(ui, true, label, "Ctrl+Comma") {
+                    self.preferences_open = true;
+                }
+                ui.separator();
+                if item(ui, true, tr("menu.exit"), "Alt+F4") {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Bearbeiten", |ui| {
+            ui.menu_button(tr("menu.edit"), |ui| {
                 ui.set_min_width(240.0);
-                if item(ui, has_tab, "Rückgängig", "Strg+Z") {
+                if item(ui, has_tab, tr("menu.undo"), "Ctrl+Z") {
                     self.tabs[self.active].document.undo();
                 }
-                if item(ui, has_tab, "Wiederholen", "Strg+Y") {
+                if item(ui, has_tab, tr("menu.redo"), "Ctrl+Y") {
                     self.tabs[self.active].document.redo();
                 }
                 ui.separator();
-                if item(ui, has_tab, "Suchen …", "Strg+F") {
+                if item(ui, has_tab, tr("menu.find"), "Ctrl+F") {
                     self.open_search(false);
                 }
-                if item(ui, has_tab, "Ersetzen …", "Strg+H") {
+                if item(ui, has_tab, tr("menu.replace"), "Ctrl+H") {
                     self.open_search(true);
                 }
-                if item(ui, has_tab, "Gehe zu Zeile …", "Strg+G") {
+                if item(ui, has_tab, tr("menu.go_to_line"), "Ctrl+G") {
                     self.open_dialog(Dialog::GoTo(String::new()));
                 }
                 ui.separator();
                 let can_comment = has_tab && self.tabs[self.active].document.can_comment();
-                if item(ui, can_comment, "Auskommentieren", "Strg+K, Strg+C") {
+                if item(ui, can_comment, tr("menu.comment"), "Ctrl+K, Ctrl+C") {
                     self.tabs[self.active].document.toggle_comment(Some(true));
                 }
-                if item(ui, can_comment, "Kommentar entfernen", "Strg+K, Strg+U") {
+                if item(ui, can_comment, tr("menu.uncomment"), "Ctrl+K, Ctrl+U") {
                     self.tabs[self.active].document.toggle_comment(Some(false));
                 }
             });
-            ui.menu_button("Erstellen", |ui| {
+            ui.menu_button(tr("menu.build"), |ui| {
                 ui.set_min_width(240.0);
                 let idle = has_solution && self.build.is_none();
-                if item(ui, idle, "Solution erstellen", "Strg+Umschalt+B") {
+                if item(ui, idle, tr("menu.build_solution"), "Ctrl+Shift+B") {
                     self.start_build(&ctx, None, false);
                 }
-                if item(ui, idle, "Solution neu erstellen", "") {
+                if item(ui, idle, tr("menu.rebuild_solution"), "") {
                     self.start_build(&ctx, None, true);
                 }
-                if item(ui, self.build.is_some(), "Build abbrechen", "Strg+Pause")
-                    && let Some(build) = &self.build
+                if item(
+                    ui,
+                    self.build.is_some(),
+                    tr("menu.cancel_build"),
+                    "Ctrl+Break",
+                ) && let Some(build) = &self.build
                 {
                     build.cancel();
                 }
                 ui.separator();
-                if item(ui, !self.diagnostics.is_empty(), "Nächster Fehler", "F8") {
+                if item(
+                    ui,
+                    !self.diagnostics.is_empty(),
+                    tr("menu.next_error"),
+                    "F8",
+                ) {
                     self.step_diagnostic(true);
                 }
             });
 
-            ui.menu_button("Hilfe", |ui| {
+            ui.menu_button(tr("menu.help"), |ui| {
                 ui.set_min_width(240.0);
-                if item(ui, !self.updater.is_busy(), "Nach Updates suchen", "") {
-                    self.set_status("Suche nach Updates …", theme::WEAK_TEXT);
-                    let repaint = ctx.clone();
-                    self.updater.check(true, move || repaint.request_repaint());
-                }
-                let check = &mut self.settings.check_updates;
-                if ui
-                    .checkbox(check, "Beim Start nach Updates suchen")
-                    .changed()
-                {
-                    self.settings.save();
+                let label = tr("menu.check_for_updates");
+                if item(ui, !self.updater.is_busy(), label, "") {
+                    self.check_updates(&ctx);
                 }
                 ui.separator();
-                if item(ui, true, "Lizenzen", "") {
+                if item(ui, true, tr("common.licenses"), "") {
                     self.licenses = Some(crate::licenses::lines());
                 }
                 ui.label(RichText::new(format!("Version {}", Version::current())).weak());
@@ -1108,7 +1178,7 @@ impl App {
                     });
                 if let Some(build) = &self.build {
                     if ui
-                        .button(RichText::new("Abbrechen").color(theme::ERROR))
+                        .button(RichText::new(tr("common.cancel")).color(theme::ERROR))
                         .clicked()
                     {
                         build.cancel();
@@ -1117,8 +1187,8 @@ impl App {
                     ui.label(RichText::new(format!("{seconds} s")).color(theme::WEAK_TEXT));
                     ctx.request_repaint_after(Duration::from_secs(1));
                 } else if ui
-                    .button(RichText::new("Erstellen").color(theme::SUCCESS))
-                    .on_hover_text("Strg+Umschalt+B")
+                    .button(RichText::new(tr("menu.build")).color(theme::SUCCESS))
+                    .on_hover_text(shortcut("Ctrl+Shift+B"))
                     .clicked()
                 {
                     self.start_build(&ctx, None, false);
@@ -1132,9 +1202,9 @@ impl App {
             ui.label(RichText::new(&self.status).color(self.status_color));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let toggle = if self.bottom_open {
-                    "Ausgabe ausblenden"
+                    tr("output.hide")
                 } else {
-                    "Ausgabe zeigen"
+                    tr("output.show")
                 };
                 if ui.small_button(toggle).clicked() {
                     self.bottom_open = !self.bottom_open;
@@ -1145,9 +1215,9 @@ impl App {
                 let document = &tab.document;
                 let (line, column) = document.position(document.cursor());
                 let state = if document.is_dirty() {
-                    "Nicht gespeichert"
+                    tr("status.not_saved")
                 } else {
-                    "Gespeichert"
+                    tr("status.saved")
                 };
                 let parts = [
                     state.to_owned(),
@@ -1155,7 +1225,7 @@ impl App {
                     document.encoding.label().to_owned(),
                     document.eol_label().to_owned(),
                     document.indent_label(),
-                    format!("Zeile {}, Spalte {}", line + 1, column + 1),
+                    trf!("status.position", line = line + 1, column = column + 1),
                 ];
                 for part in parts {
                     ui.label(RichText::new(part).color(theme::WEAK_TEXT));
@@ -1168,11 +1238,11 @@ impl App {
     fn bottom_panel(&mut self, ui: &mut Ui) {
         let (errors, warnings) = self.count_diagnostics();
         ui.horizontal(|ui| {
-            let title = format!("Fehlerliste ({errors} Fehler, {warnings} Warnungen)");
+            let title = trf!("output.error_list", errors = errors, warnings = warnings);
             ui.selectable_value(&mut self.bottom_tab, BottomTab::Errors, title);
-            ui.selectable_value(&mut self.bottom_tab, BottomTab::Output, "Ausgabe");
+            ui.selectable_value(&mut self.bottom_tab, BottomTab::Output, tr("output.title"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Kopieren").clicked() {
+                if ui.small_button(tr("common.copy")).clicked() {
                     ui.ctx().copy_text(self.output.join("\r\n"));
                 }
             });
@@ -1256,7 +1326,7 @@ impl App {
             ui.add_space(80.0);
             ui.label(RichText::new("FerroSharp").size(32.0).color(theme::ACCENT));
             ui.add_space(16.0);
-            if ui.button("Solution oder Projekt öffnen …").clicked() {
+            if ui.button(tr("start.open_solution")).clicked() {
                 self.pick_solution();
             }
             ui.add_space(16.0);
@@ -1267,7 +1337,7 @@ impl App {
                 .map(|s| s.solution.clone())
                 .collect();
             if !recent.is_empty() {
-                ui.label(RichText::new("Zuletzt geöffnet").color(theme::WEAK_TEXT));
+                ui.label(RichText::new(tr("start.recent")).color(theme::WEAK_TEXT));
             }
             // The margin keeps room for the buttons next to long paths.
             let margin = egui::Margin::symmetric(32, 0);
@@ -1287,7 +1357,7 @@ impl App {
                     beside.spacing_mut().interact_size.y = line;
                     let text = RichText::new("×").color(theme::WEAK_TEXT);
                     let button = beside.put(area, Button::new(text).frame(false));
-                    if button.on_hover_text("Aus der Liste entfernen").clicked() {
+                    if button.on_hover_text(tr("start.remove")).clicked() {
                         self.settings.forget(&path);
                         self.settings.save();
                     }
@@ -1337,20 +1407,19 @@ impl App {
         };
         let (text, overwrite, discard) = match &problem {
             Problem::Conflict => (
-                "Die Datei wurde außerhalb der IDE geändert. Automatisches Speichern ist pausiert."
-                    .to_owned(),
-                "Meine Version speichern",
-                "Version von der Platte laden",
+                tr("file.changed_outside").to_owned(),
+                tr("file.save_mine"),
+                tr("file.load_from_disk"),
             ),
             Problem::Deleted => (
-                "Die Datei wurde gelöscht oder verschoben.".to_owned(),
-                "Wieder anlegen",
-                "Tab schließen",
+                tr("file.deleted").to_owned(),
+                tr("file.create_again"),
+                tr("common.close_tab"),
             ),
             Problem::WriteFailed(error) => (
-                format!("Speichern fehlgeschlagen: {error}"),
-                "Erneut versuchen",
-                "Änderungen verwerfen",
+                trf!("file.saving_failed", error = error),
+                tr("file.try_again"),
+                tr("common.discard_changes"),
             ),
         };
         let mut remove = false;
@@ -1384,7 +1453,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     let edit = egui::TextEdit::singleline(&mut search.query)
-                        .hint_text("Suchen")
+                        .hint_text(tr("search.find"))
                         .desired_width(280.0);
                     let response = ui.add(edit);
                     if std::mem::take(&mut search.focus) {
@@ -1394,25 +1463,29 @@ impl App {
                         step = Some(!ui.input(|i| i.modifiers.shift));
                         response.request_focus();
                     }
-                    if ui.button("Zurück").on_hover_text("Umschalt+F3").clicked() {
+                    if ui
+                        .button(tr("search.previous"))
+                        .on_hover_text(shortcut("Shift+F3"))
+                        .clicked()
+                    {
                         step = Some(false);
                     }
-                    if ui.button("Weiter").on_hover_text("F3").clicked() {
+                    if ui.button(tr("search.next")).on_hover_text("F3").clicked() {
                         step = Some(true);
                     }
-                    ui.checkbox(&mut search.match_case, "Groß-/Kleinschreibung");
-                    let count = format!("{} Treffer", search.matches.len());
+                    ui.checkbox(&mut search.match_case, tr("search.match_case"));
+                    let count = trf!("search.matches", count = search.matches.len());
                     ui.label(RichText::new(count).color(theme::WEAK_TEXT));
                     close = ui.button("×").clicked();
                 });
                 if search.replace_open {
                     ui.horizontal(|ui| {
                         let edit = egui::TextEdit::singleline(&mut search.replacement)
-                            .hint_text("Ersetzen durch")
+                            .hint_text(tr("search.replace_with"))
                             .desired_width(280.0);
                         ui.add(edit);
-                        replace = ui.button("Ersetzen").clicked();
-                        replace_all = ui.button("Alle ersetzen").clicked();
+                        replace = ui.button(tr("search.replace")).clicked();
+                        replace_all = ui.button(tr("search.replace_all")).clicked();
                     });
                 }
             });
@@ -1472,21 +1545,22 @@ impl App {
         );
         let zoom = ui.input(|i| i.zoom_delta());
         if zoom != 1.0 && response.contains_pointer() {
-            self.settings.font_size = (self.settings.font_size * zoom).clamp(8.0, 40.0);
+            self.settings.font_size =
+                (self.settings.font_size * zoom).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         }
         response.context_menu(|ui| {
             let document = &mut tab.document;
-            if ui.button("Ausschneiden").clicked() {
+            if ui.button(tr("menu.cut")).clicked() {
                 ui.ctx().copy_text(document.cut());
             }
-            if ui.button("Kopieren").clicked() {
+            if ui.button(tr("common.copy")).clicked() {
                 ui.ctx().copy_text(document.copy());
             }
-            if ui.button("Einfügen").clicked() {
+            if ui.button(tr("menu.paste")).clicked() {
                 ui.memory_mut(|m| m.request_focus(id));
                 ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
             }
-            if ui.button("Alles auswählen").clicked() {
+            if ui.button(tr("menu.select_all")).clicked() {
                 document.select_all();
             }
         });
@@ -1520,6 +1594,9 @@ impl App {
                 self.error = None;
             }
         }
+        if self.preferences_open {
+            return self.show_preferences(ui);
+        }
         if self.solution.is_none() {
             return self.welcome(ui);
         }
@@ -1531,7 +1608,7 @@ impl App {
         }
         if self.tabs.is_empty() {
             ui.centered_and_justified(|ui| {
-                let hint = "Datei im Projektbaum doppelklicken oder mit Strg+P suchen";
+                let hint = tr("start.open_file_hint");
                 ui.label(RichText::new(hint).color(theme::WEAK_TEXT));
             });
             return;
@@ -1557,11 +1634,11 @@ impl eframe::App for App {
                 self.save_all();
             }
         }
-        let now = Instant::now();
+        let (now, delay) = (Instant::now(), self.settings.autosave_delay());
         let next = self
             .tabs
             .iter_mut()
-            .filter_map(|tab| tab.autosave(now))
+            .filter_map(|tab| tab.autosave(now, delay))
             .min();
         if let Some(next) = next {
             ctx.request_repaint_after(next);
@@ -1575,6 +1652,9 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.zoom_factor() != self.settings.zoom {
+            ctx.set_zoom_factor(self.settings.zoom);
+        }
         self.shortcuts(&ctx);
 
         let title = match &self.solution {
@@ -1626,7 +1706,7 @@ impl eframe::App for App {
             .iter()
             .any(|t| t.document.is_dirty() && t.problem.is_none())
         {
-            ctx.request_repaint_after(crate::tab::AUTOSAVE_DELAY);
+            ctx.request_repaint_after(self.settings.autosave_delay());
         }
     }
 
@@ -1673,10 +1753,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name == "." || name == ".." {
-        return Err("Bitte einen Namen eingeben.".into());
+        return Err(tr("dialog.name_missing").into());
     }
     if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-        return Err("Der Name enthält Zeichen, die nicht erlaubt sind.".into());
+        return Err(tr("dialog.name_invalid").into());
     }
     Ok(())
 }

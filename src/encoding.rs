@@ -1,6 +1,7 @@
 //! Loading and writing text without changing anything the user did not edit:
 //! encoding, byte order mark and line endings all survive a round trip.
 
+use crate::i18n::tr;
 use encoding_rs::WINDOWS_1252;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,7 +17,7 @@ impl FileEncoding {
     pub fn label(self) -> &'static str {
         match self {
             Self::Utf8 => "UTF-8",
-            Self::Utf8Bom => "UTF-8 mit BOM",
+            Self::Utf8Bom => tr("status.utf8_bom"),
             Self::Utf16Le => "UTF-16 LE",
             Self::Utf16Be => "UTF-16 BE",
             Self::Windows1252 => "Windows-1252",
@@ -30,7 +31,7 @@ pub fn decode(bytes: &[u8]) -> Result<(String, FileEncoding), String> {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return match std::str::from_utf8(rest) {
             Ok(text) => Ok((text.to_owned(), FileEncoding::Utf8Bom)),
-            Err(_) => Err("Die Datei enthält ungültiges UTF-8.".into()),
+            Err(_) => Err(tr("file.invalid_utf8").into()),
         };
     }
     if let Some(rest) = bytes.strip_prefix(b"\xFF\xFE") {
@@ -40,7 +41,7 @@ pub fn decode(bytes: &[u8]) -> Result<(String, FileEncoding), String> {
         return decode_utf16(rest, u16::from_be_bytes).map(|t| (t, FileEncoding::Utf16Be));
     }
     if bytes.contains(&0) {
-        return Err("Binärdateien können nicht bearbeitet werden.".into());
+        return Err(tr("file.binary").into());
     }
     match std::str::from_utf8(bytes) {
         Ok(text) => Ok((text.to_owned(), FileEncoding::Utf8)),
@@ -54,10 +55,10 @@ pub fn decode(bytes: &[u8]) -> Result<(String, FileEncoding), String> {
 fn decode_utf16(bytes: &[u8], read: fn([u8; 2]) -> u16) -> Result<String, String> {
     let (pairs, rest) = bytes.as_chunks::<2>();
     if !rest.is_empty() {
-        return Err("Die Datei enthält ungültiges UTF-16.".into());
+        return Err(tr("file.invalid_utf16").into());
     }
     let units: Vec<u16> = pairs.iter().map(|pair| read(*pair)).collect();
-    String::from_utf16(&units).map_err(|_| "Die Datei enthält ungültiges UTF-16.".into())
+    String::from_utf16(&units).map_err(|_| tr("file.invalid_utf16").into())
 }
 
 /// Encodes text. If the text no longer fits into Windows-1252 it is written as

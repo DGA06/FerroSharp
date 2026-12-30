@@ -6,6 +6,25 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unveröffentlicht]
 
+## [0.3.0] - 2026-12-30
+
+### Hinzugefügt
+
+- Eine Seite für die Einstellungen, erreichbar über **Datei → Einstellungen** oder
+  Strg+Komma. Neu einstellbar sind Sprache, Größe der Oberfläche, die Tipppause bis
+  zum automatischen Speichern, ob die letzte Solution beim Start aufgeht und ob ein
+  Build die Ausgabe zeigt.
+- Oberfläche und Setup gibt es auch auf Englisch. Ohne eigene Wahl gilt die Sprache
+  von Windows. Eine fest gewählte Sprache gilt auch für die Meldungen von Compiler
+  und MSBuild.
+
+### Geändert
+
+- Die Suche nach Updates beim Start wird jetzt in den Einstellungen abgeschaltet
+  statt im Menü **Hilfe**.
+- Bei Fehlern im Build öffnet sich die Fehlerliste auch dann, wenn die Ausgabe
+  ausgeblendet ist.
+
 ## [0.2.2] - 2026-12-30
 
 ### Hinzugefügt
@@ -55,7 +74,8 @@ folgen [Semantic Versioning](https://semver.org/lang/de/).
 - Automatisches Speichern mit Schutz vor dem Überschreiben fremder Änderungen.
 - Build der Solution oder einzelner Projekte mit anklickbarer Fehlerliste.
 
-[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.2.2...main
+[Unveröffentlicht]: https://github.com/DGA06/FerroSharp/compare/v0.3.0...main
+[0.3.0]: https://github.com/DGA06/FerroSharp/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/DGA06/FerroSharp/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/DGA06/FerroSharp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DGA06/FerroSharp/compare/v0.1.0...v0.2.0

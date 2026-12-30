@@ -1,6 +1,7 @@
 //! The solution explorer. Folders are read when they are expanded, so large
 //! solutions cost nothing until someone looks into them.
 
+use crate::i18n::{tr, trf};
 use crate::solution::Solution;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, Key, ScrollArea, Sense, Ui, pos2, vec2};
@@ -283,7 +284,9 @@ impl Tree {
             Kind::Project { missing: false } => {
                 (Color32::from_rgb(150, 200, 130), row.label.clone())
             }
-            Kind::Project { missing: true } => (theme::ERROR, format!("{} (fehlt)", row.label)),
+            Kind::Project { missing: true } => {
+                (theme::ERROR, trf!("tree.missing", name = row.label))
+            }
             Kind::Folder => (Color32::from_rgb(215, 190, 130), row.label.clone()),
             Kind::File => (theme::TEXT, row.label.clone()),
         };
@@ -315,7 +318,7 @@ fn row_menu(ui: &mut Ui, row: &Row, action: &mut Option<Action>) {
     if matches!(row.kind, Kind::Solution | Kind::Project { missing: false }) {
         item(
             ui,
-            "Erstellen",
+            tr("menu.build"),
             Action::Build {
                 target: path(),
                 rebuild: false,
@@ -323,42 +326,42 @@ fn row_menu(ui: &mut Ui, row: &Row, action: &mut Option<Action>) {
         );
         item(
             ui,
-            "Neu erstellen",
+            tr("tree.rebuild"),
             Action::Build {
                 target: path(),
                 rebuild: true,
             },
         );
         ui.separator();
-        item(ui, "Projektdatei bearbeiten", Action::Open(path()));
+        item(ui, tr("tree.edit_project_file"), Action::Open(path()));
     }
     if let Some(dir) = row.dir() {
         item(
             ui,
-            "Neue Klasse …",
+            tr("tree.new_class"),
             Action::New(NewItem::Class, dir.to_owned()),
         );
         item(
             ui,
-            "Neue Datei …",
+            tr("tree.new_file"),
             Action::New(NewItem::File, dir.to_owned()),
         );
         item(
             ui,
-            "Neuer Ordner …",
+            tr("tree.new_folder"),
             Action::New(NewItem::Folder, dir.to_owned()),
         );
         ui.separator();
     }
     if matches!(row.kind, Kind::File | Kind::Folder) {
-        item(ui, "Umbenennen …", Action::Rename(path()));
-        item(ui, "Löschen …", Action::Delete(path()));
+        item(ui, tr("tree.rename"), Action::Rename(path()));
+        item(ui, tr("tree.delete"), Action::Delete(path()));
         ui.separator();
     }
     if row.kind != Kind::SolutionFolder {
-        item(ui, "Im Explorer anzeigen", Action::Reveal(path()));
+        item(ui, tr("tree.show_in_explorer"), Action::Reveal(path()));
     } else {
-        ui.label("Solution-Ordner");
+        ui.label(tr("tree.solution_folder"));
     }
 }
 

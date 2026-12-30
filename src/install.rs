@@ -2,6 +2,7 @@
 //! administrator rights. The setup is the program itself: it installs when its
 //! file name contains "setup" or with `--install`.
 
+use crate::i18n::{tr, trf};
 use crate::setup::Setup;
 use crate::update::{Version, http::wide, replace_exe};
 use std::ffi::{OsStr, OsString};
@@ -99,13 +100,13 @@ impl Places {
         // Windows does not open a running program for writing.
         let open = |exe: &Path| std::fs::OpenOptions::new().write(true).open(exe);
         if moved && self.exe().is_file() && open(&self.exe()).is_err() {
-            return Err("Bitte zuerst alle Fenster von FerroSharp schließen.".into());
+            return Err(tr("install.still_running").into());
         }
         check_writable(dir)?;
         replace_exe(&new.exe(), program)?;
         let shortcut = |path: &Path| {
             create_shortcut(path, &new.exe())
-                .map_err(|e| format!("Die Verknüpfung {} ist fehlgeschlagen: {e}", path.display()))
+                .map_err(|e| trf!("install.shortcut_failed", path = path.display(), error = e))
         };
         shortcut(&new.shortcut)?;
         if desktop {
@@ -246,14 +247,10 @@ fn check_folder(dir: &Path) -> Result<(), String> {
     let valid = !dir.to_string_lossy().contains(invalid)
         && names.into_iter().all(|name| !name.contains(':'));
     if !dir.is_absolute() || !valid {
-        return Err(
-            r"Bitte einen vollständigen Pfad angeben, zum Beispiel D:\Programme\FerroSharp.".into(),
-        );
+        return Err(tr("install.folder_invalid").into());
     }
     if dir.parent().is_none() {
-        return Err(
-            "Bitte einen Ordner auf dem Laufwerk angeben, nicht das Laufwerk selbst.".into(),
-        );
+        return Err(tr("install.folder_is_drive").into());
     }
     Ok(())
 }
@@ -265,19 +262,19 @@ fn check_writable(dir: &Path) -> Result<(), String> {
         .and_then(|()| std::fs::write(&test, ""))
         .and_then(|()| std::fs::remove_file(&test))
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied => format!(
-                "In {} darfst du nicht schreiben. Bitte einen anderen Ordner wählen.",
-                dir.display()
-            ),
-            _ => format!("{} kann nicht benutzt werden: {e}", dir.display()),
+            std::io::ErrorKind::PermissionDenied => {
+                trf!("install.folder_not_writable", path = dir.display())
+            }
+            _ => trf!("install.cannot_use_folder", path = dir.display(), error = e),
         })
 }
 
 fn remove_shortcut(shortcut: &Path) -> Result<(), String> {
     match std::fs::remove_file(shortcut) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
-            "{} kann nicht gelöscht werden: {e}",
-            shortcut.display()
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(trf!(
+            "error.cannot_delete",
+            path = shortcut.display(),
+            error = e
         )),
         _ => Ok(()),
     }
@@ -286,9 +283,9 @@ fn remove_shortcut(shortcut: &Path) -> Result<(), String> {
 fn check_registry(error: u32) -> Result<(), String> {
     match error {
         0 => Ok(()),
-        _ => Err(format!(
-            "Der Eintrag in der Registry ist fehlgeschlagen: {}",
-            std::io::Error::from_raw_os_error(error as i32)
+        _ => Err(trf!(
+            "install.registry_failed",
+            error = std::io::Error::from_raw_os_error(error as i32)
         )),
     }
 }
@@ -307,7 +304,7 @@ fn create_shortcut(shortcut: &Path, exe: &Path) -> windows::core::Result<()> {
     // SAFETY: all strings outlive the calls.
     unsafe {
         link.SetPath(&HSTRING::from(exe))?;
-        link.SetDescription(&HSTRING::from("Leichtgewichtige IDE für C#"))?;
+        link.SetDescription(&HSTRING::from(tr("install.description")))?;
         link.cast::<IPersistFile>()?
             .Save(&HSTRING::from(shortcut), true)
     }
@@ -413,12 +410,12 @@ fn install(places: Places, setup: PathBuf, arguments: &[OsString]) -> Result<(),
         return crate::setup::run(Setup::new(places, setup, &dir, desktop));
     }
     let program = std::fs::read(&setup)
-        .map_err(|e| format!("{} kann nicht gelesen werden: {e}", setup.display()))?;
+        .map_err(|e| trf!("error.cannot_read", path = setup.display(), error = e))?;
     places.install(&program, &dir, desktop).map(|_| ())
 }
 
 fn uninstall(places: &Places, quiet: bool) -> Result<(), String> {
-    let text = "FerroSharp deinstallieren?\n\nDeine Projekte und Einstellungen bleiben erhalten.";
+    let text = tr("install.uninstall_question");
     if !quiet
         && !message(
             rfd::MessageLevel::Warning,
@@ -429,7 +426,7 @@ fn uninstall(places: &Places, quiet: bool) -> Result<(), String> {
         return Ok(());
     }
     if is_running() {
-        return Err("Bitte zuerst alle Fenster von FerroSharp schließen.".into());
+        return Err(tr("install.still_running").into());
     }
     places.unregister()?;
     crate::update::remove_old(&places.exe());
@@ -453,7 +450,7 @@ fn remove_program(dir: &Path) -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("{} kann nicht gelöscht werden: {e}", exe.display()))
+        .map_err(|e| trf!("error.cannot_delete", path = exe.display(), error = e))
 }
 
 /// An installation in a temporary folder that is removed after the test.

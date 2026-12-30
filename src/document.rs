@@ -2,6 +2,7 @@
 //! Knows nothing about the UI or the file system.
 
 use crate::encoding::FileEncoding;
+use crate::i18n::trf;
 use crate::lexer::{self, Language, Span, State, Token, is_word};
 use ropey::Rope;
 use std::cell::{Cell, RefCell};
@@ -129,7 +130,7 @@ impl Document {
         if self.indent == "\t" {
             "Tabs".into()
         } else {
-            format!("{} Leerzeichen", self.indent.len())
+            trf!("status.indent_spaces", count = self.indent.len())
         }
     }
 

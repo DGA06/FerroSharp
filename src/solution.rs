@@ -2,6 +2,7 @@
 //! (non SDK style) projects need when files are added, renamed or removed.
 
 use crate::encoding;
+use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -110,7 +111,7 @@ pub fn join(base: &Path, relative: &str) -> PathBuf {
 
 fn read_text(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path)
-        .map_err(|e| format!("{} kann nicht gelesen werden: {e}", path.display()))?;
+        .map_err(|e| trf!("error.cannot_read", path = path.display(), error = e))?;
     Ok(encoding::decode(&bytes)?.0)
 }
 
@@ -140,10 +141,7 @@ impl Solution {
         } else if has_extension(&path, &["slnf"]) {
             solution.read_filter(&read_text(&path)?, &dir)?;
         } else {
-            return Err(format!(
-                "{} ist keine Solution und kein Projekt.",
-                path.display()
-            ));
+            return Err(trf!("solution.not_a_solution", path = path.display()));
         }
         solution
             .projects
@@ -156,7 +154,7 @@ impl Solution {
 
     fn open_folder(dir: &Path) -> Result<Self, String> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-            .map_err(|e| format!("{} kann nicht gelesen werden: {e}", dir.display()))?
+            .map_err(|e| trf!("error.cannot_read", path = dir.display(), error = e))?
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| is_openable(path) && !has_extension(path, &["slnf"]))
@@ -165,10 +163,7 @@ impl Solution {
         files.sort_by_key(|p| (has_extension(p, PROJECT_EXTENSIONS), p.clone()));
         match files.first() {
             Some(file) => Self::open(file),
-            None => Err(format!(
-                "In {} liegt keine Solution und kein Projekt.",
-                dir.display()
-            )),
+            None => Err(trf!("solution.none_in_folder", path = dir.display())),
         }
     }
 
@@ -301,7 +296,7 @@ impl Solution {
 
     fn read_slnx(&mut self, text: &str, dir: &Path) -> Result<(), String> {
         let xml = roxmltree::Document::parse(text)
-            .map_err(|e| format!("Die Solution ist kein gültiges XML: {e}"))?;
+            .map_err(|e| trf!("solution.invalid_xml", error = e))?;
         for node in xml.descendants().filter(|n| n.is_element()) {
             let folder = node
                 .ancestors()
@@ -365,11 +360,11 @@ impl Solution {
             path: String,
             projects: Vec<String>,
         }
-        let filter: Filter = serde_json::from_str(text)
-            .map_err(|e| format!("Der Solution-Filter ist ungültig: {e}"))?;
+        let filter: Filter =
+            serde_json::from_str(text).map_err(|e| trf!("solution.filter_invalid", error = e))?;
         let path = join(dir, &filter.solution.path);
         if has_extension(&path, &["slnf"]) {
-            return Err("Der Solution-Filter verweist auf einen weiteren Filter.".into());
+            return Err(tr("solution.filter_nested").into());
         }
         let full = Self::open(&path)?;
         let wanted: Vec<PathBuf> = filter
@@ -476,7 +471,7 @@ fn edit_project(path: &Path, edit: impl FnOnce(&str) -> Option<String>) -> Resul
     let (text, encoding) = encoding::decode(&bytes)?;
     if let Some(changed) = edit(&text) {
         std::fs::write(path, encoding::encode(&changed, encoding).0)
-            .map_err(|e| format!("{} kann nicht geschrieben werden: {e}", path.display()))?;
+            .map_err(|e| trf!("error.cannot_write", path = path.display(), error = e))?;
     }
     Ok(())
 }
