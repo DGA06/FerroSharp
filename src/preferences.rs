@@ -4,7 +4,9 @@ use crate::i18n::{Choice, Language, tr, trf};
 use crate::settings::{AUTOSAVE_SECONDS, FONT_SIZES, Settings, ZOOMS};
 use crate::theme;
 use crate::update::Version;
-use eframe::egui::{self, Align, ComboBox, DragValue, Frame, Layout, RichText, ScrollArea, Ui};
+use eframe::egui::{
+    self, Align, ComboBox, DragValue, Layout, RichText, ScrollArea, Ui, UiBuilder, vec2,
+};
 
 const WIDTH: f32 = 640.0;
 const CONTROL_WIDTH: f32 = 180.0;
@@ -21,10 +23,11 @@ pub enum Request {
 pub fn show(ui: &mut Ui, settings: &mut Settings, checking: bool) -> Option<Request> {
     let mut request = None;
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        // Not a margin of a frame, those are limited to 127.
         let side = ((ui.available_width() - WIDTH) / 2.0).max(16.0);
-        let margin = egui::Margin::symmetric(side.min(f32::from(i8::MAX)) as i8, 20);
-        Frame::new().inner_margin(margin).show(ui, |ui| {
-            ui.set_width(ui.available_width().min(WIDTH));
+        let area = ui.available_rect_before_wrap().shrink2(vec2(side, 0.0));
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ui.add_space(20.0);
             ui.horizontal(|ui| {
                 let title = tr("settings.title");
                 ui.label(RichText::new(title).size(24.0).color(theme::ACCENT));
@@ -43,6 +46,7 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, checking: bool) -> Option<Requ
             if ui.button(reset).clicked() {
                 settings.reset();
             }
+            ui.add_space(20.0);
         });
     });
     request

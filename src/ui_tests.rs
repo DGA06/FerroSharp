@@ -698,3 +698,17 @@ fn everything_is_translated() {
         assert!(seen.contains(text), "{text} not in {seen:#?}");
     }
 }
+
+#[test]
+fn settings_are_centered() {
+    let project = Project::new("center", SDK);
+    let mut window = project.open();
+    window.click("Datei");
+    window.click("Solution schließen");
+    window.key(CTRL, Key::Comma);
+    let left = window.find("Einstellungen").unwrap().left();
+    let right = window.find("Schließen").unwrap().right();
+    // The text of the button ends a little before its border.
+    let (before, after) = (left, 1280.0 - right);
+    assert!((before - after).abs() < 8.0, "{before} {after}");
+}

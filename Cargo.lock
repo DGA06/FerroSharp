@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosharp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "eframe",
  "encoding_rs",
